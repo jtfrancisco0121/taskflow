@@ -14,7 +14,12 @@ import type { TaskView, ViewConfig, ViewQueryResponse } from '../../api/types'
 import { installFetch, json, newQueryClient } from '../../test/api'
 import { useToastStore } from '../../shared/toast-store'
 import { flushViewRefreshNow, regroups, writeTaskToCaches } from './taskCaches'
-import { useOptimisticTaskMutation } from './useOptimisticTaskMutation'
+import {
+  resetTaskMutationsForTests,
+  taskMutationGate,
+  taskWritesIdle,
+  useOptimisticTaskMutation,
+} from './useOptimisticTaskMutation'
 import { useUpdateTask } from './useUpdateTask'
 
 // 14yq6g334bn: a read that left before a write and lands after it must not overwrite the write, in any cached query
@@ -530,9 +535,69 @@ describe('PR #45 review round 2', () => {
       },
     })
     expect(await act(() => run)).toBe('failed')
-    await act(() => new Promise((resolve) => setTimeout(resolve, 20)))
+    // 14yq6g334bn part 4: wait for the refresh-then-undo itself (the task's write queue goes idle only after it),
+    // not a 20 ms timer that a slow run outlasts before the undo runs, so the assertions could pass vacuously.
+    await act(() => taskWritesIdle('tB'))
     const shown = shownIn(queryClient)
     expect(shown?.version).toBe(5)
     expect(shown?.title).toBe('Panel')
   })
 })
+
+// 14yq6g334bn part 4 (PR #45 review r1 m4): the module-level pending and queue maps of useOptimisticTaskMutation are
+// reset after every test (src/test/setup.ts), so a write left hanging by one test cannot hold up the next one.
+describe('optimistic write queue between tests (m4)', () => {
+  const hung = task({ id: 'tLeak', title: 'Leak' })
+
+  it('leaves a write hanging on tLeak', async () => {
+    const queryClient = newQueryClient()
+    queryClient.setQueryData(viewKey, pages(hung))
+    const { result } = renderHook(() => useOptimisticTaskMutation(), {
+      wrapper: wrapperFor(queryClient),
+    })
+    void result.current({
+      task: hung,
+      optimistic: { priority: 'LOW' },
+      silent: true,
+      send: () => new Promise(() => {}),
+    })
+    expect(taskMutationGate.isPending('tLeak')).toBe(true)
+  })
+
+  it('the next test starts with no write pending or queued on tLeak', async () => {
+    expect(taskMutationGate.isPending('tLeak')).toBe(false)
+    const queryClient = newQueryClient()
+    queryClient.setQueryData(viewKey, pages(hung))
+    const { result } = renderHook(() => useOptimisticTaskMutation(), {
+      wrapper: wrapperFor(queryClient),
+    })
+    let sent = false
+    void result.current({
+      task: hung,
+      optimistic: { priority: 'HIGH' },
+      silent: true,
+      send: () => {
+        sent = true
+        return new Promise(() => {})
+      },
+    })
+    await waitFor(() => expect(sent).toBe(true))
+  })
+
+  it('resetTaskMutationsForTests clears a pending write and drops the callbacks held for it', async () => {
+    const queryClient = newQueryClient()
+    queryClient.setQueryData(viewKey, pages(hung))
+    const { result } = renderHook(() => useOptimisticTaskMutation(), {
+      wrapper: wrapperFor(queryClient),
+    })
+    void result.current({ task: hung, optimistic: {}, silent: true, send: () => new Promise(() => {}) })
+    let held = 0
+    taskMutationGate.whenSettled('tLeak', () => held++)
+    expect(held).toBe(0)
+    resetTaskMutationsForTests()
+    expect(taskMutationGate.isPending('tLeak')).toBe(false)
+    expect(held).toBe(0)
+    await expect(taskWritesIdle('tLeak')).resolves.toBeUndefined()
+  })
+})
+

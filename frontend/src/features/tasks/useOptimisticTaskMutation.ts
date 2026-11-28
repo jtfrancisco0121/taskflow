@@ -66,6 +66,21 @@ export const taskMutationGate = {
   },
 }
 
+/** Resolves once every write queued on the task, its refresh-then-undo included, is done (tests wait on it). */
+export function taskWritesIdle(taskId: string): Promise<void> {
+  return (queues.get(taskId) ?? Promise.resolve()).then(() => undefined)
+}
+
+/**
+ * Test isolation (14yq6g334bn part 4): forgets every pending and queued write and the callbacks held for them, so a
+ * write one test left hanging cannot hold up the next. Called after each test by src/test/setup.ts.
+ */
+export function resetTaskMutationsForTests() {
+  pending.clear()
+  waiting.clear()
+  queues.clear()
+}
+
 function begin(taskId: string) {
   pending.set(taskId, (pending.get(taskId) ?? 0) + 1)
 }
