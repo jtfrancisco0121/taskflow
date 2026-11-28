@@ -2,6 +2,7 @@ import '@testing-library/jest-dom/vitest'
 import { cleanup } from '@testing-library/react'
 import { afterEach, vi } from 'vitest'
 import { clearSession, resetSessionForTests } from '../api/session'
+// eslint-disable-next-line no-restricted-imports -- test setup resets module state; the feature index would load every task screen into each test
 import { resetTaskMutationsForTests } from '../features/tasks/useOptimisticTaskMutation'
 import { useToastStore } from '../shared/toast-store'
 import { useThemeStore } from '../shared/theme/theme-store'

@@ -590,7 +590,12 @@ describe('optimistic write queue between tests (m4)', () => {
     const { result } = renderHook(() => useOptimisticTaskMutation(), {
       wrapper: wrapperFor(queryClient),
     })
-    void result.current({ task: hung, optimistic: {}, silent: true, send: () => new Promise(() => {}) })
+    void result.current({
+      task: hung,
+      optimistic: {},
+      silent: true,
+      send: () => new Promise(() => {}),
+    })
     let held = 0
     taskMutationGate.whenSettled('tLeak', () => held++)
     expect(held).toBe(0)
@@ -600,4 +605,3 @@ describe('optimistic write queue between tests (m4)', () => {
     await expect(taskWritesIdle('tLeak')).resolves.toBeUndefined()
   })
 })
-

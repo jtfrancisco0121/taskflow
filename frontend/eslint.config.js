@@ -57,6 +57,9 @@ const cacheRefresh =
   '(invalidate|refetch|reset)Queries|(fetch|prefetch)(Infinite)?Query|ensure(Infinite)?QueryData|invalidate'
 const firstLoadMessage =
   'A plain cache refresh joins a first load in flight instead of restarting it: use src/api/refresh.ts, or justify it with "eslint-disable-next-line no-restricted-syntax -- first-load safe: <why>".'
+const firstLoadsOnly = 'firstLoadsOf|restartFirstLoads'
+const firstLoadsOnlyMessage =
+  'A write must restart every read in flight, not only first loads: use fetchesInFlightOf or setDataRestartingFetches from src/api/refresh.ts (14yq6g334bn).'
 const firstLoadGuard = [
   { selector: `MemberExpression[property.name=/^(${cacheRefresh})$/]`, message: firstLoadMessage },
   {
@@ -75,11 +78,14 @@ const firstLoadGuard = [
   // Stale background read (14yq6g334bn): a write must restart every read in flight that left before it, a background
   // refetch of loaded data included, not only first loads. firstLoadsOf is for events (Live, a reconnect), which
   // justify it with "eslint-disable-next-line no-restricted-syntax -- events only: <why>".
-  {
-    selector: "ImportSpecifier[imported.name='firstLoadsOf']",
-    message:
-      'A write must restart every read in flight, not only first loads: use fetchesInFlightOf or setDataRestartingFetches from src/api/refresh.ts (14yq6g334bn).',
-  },
+  // Also a namespace import (refresh.firstLoadsOf, refresh['firstLoadsOf']), a destructured dynamic import and
+  // restartFirstLoads, the same first-loads-only restart (14yq6g334bn part 4).
+  ...[
+    `ImportSpecifier[imported.name=/^(${firstLoadsOnly})$/]`,
+    `MemberExpression[property.name=/^(${firstLoadsOnly})$/]`,
+    `MemberExpression[computed=true][property.value=/^(${firstLoadsOnly})$/]`,
+    `ObjectPattern > Property[key.name=/^(${firstLoadsOnly})$/]`,
+  ].map((selector) => ({ selector, message: firstLoadsOnlyMessage })),
 ]
 
 // Failed refresh blanks loaded data (ClickUp 14yq6g334fe): TanStack Query keeps the last good data when a background

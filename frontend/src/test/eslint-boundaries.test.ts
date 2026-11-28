@@ -118,6 +118,30 @@ describe('stale background read guard (14yq6g334bn)', () => {
     }
   })
 
+  // 14yq6g334bn part 4 (PR #45 review r1 m2): a namespace import, a re-import under another name and
+  // restartFirstLoads (the same first-loads-only restart) are caught too.
+  it('rejects a namespace import, an aliased import and restartFirstLoads in a write path', async () => {
+    const file = 'src/features/tasks/useUpdateTask.ts'
+    for (const variant of [
+      "import * as refresh from '../../api/refresh'\nexport const f = refresh.firstLoadsOf\n",
+      "import * as refresh from '../../api/refresh'\nexport const f = refresh['firstLoadsOf']\n",
+      "import * as refresh from '../../api/refresh'\nexport const f = refresh.restartFirstLoads\n",
+      "import { firstLoadsOf as loads } from '../../api/refresh'\nexport const f = loads\n",
+      "import { restartFirstLoads } from '../../api/refresh'\nexport const f = restartFirstLoads\n",
+      "const { firstLoadsOf } = await import('../../api/refresh')\nexport const f = firstLoadsOf\n",
+    ]) {
+      expect(await ruleIds(variant, file), variant).toContain('no-restricted-syntax')
+    }
+  })
+
+  it('allows the namespace import for other helpers', async () => {
+    const ok =
+      "import * as refresh from '../../api/refresh'\nexport const f = refresh.fetchesInFlightOf\n"
+    expect(await ruleIds(ok, 'src/features/tasks/useUpdateTask.ts')).not.toContain(
+      'no-restricted-syntax',
+    )
+  })
+
   it('allows fetchesInFlightOf, and firstLoadsOf inside src/api/refresh.ts and tests', async () => {
     const ok =
       "import { fetchesInFlightOf } from '../../api/refresh'\nexport const f = fetchesInFlightOf\n"
