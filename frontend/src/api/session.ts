@@ -95,6 +95,8 @@ function dropSession() {
   const had = accessToken !== null || user !== null
   accessToken = null
   user = null
+  // Signed out: the app knows where it stands, even if a boot refresh was called off before it settled.
+  booted = true
   transientFailures = 0
   if (had) sessionEndHook?.()
   notify()
@@ -234,9 +236,12 @@ export function refreshSession(options: RefreshOptions = {}): Promise<string | n
     }
   })()
   const tracked: Promise<string | null> = promise.finally(() => {
+    // Called off by a sign-out or sign-in (which set booted and notified themselves), or by a test reset: it no
+    // longer owns the slot, and settling late must not touch the state of what came after (a newer refresh, a
+    // fresh page in the next test).
+    if (inflight !== tracked) return
+    inflight = null
     if (refreshAbort === abort) refreshAbort = null
-    // A sign-out or sign-in may already have let a newer refresh take this slot.
-    if (inflight === tracked) inflight = null
     booted = true
     notify()
   })

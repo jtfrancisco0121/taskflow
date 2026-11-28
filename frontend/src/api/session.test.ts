@@ -1,6 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   clearSession,
+  isBooted,
+  resetSessionForTests,
+  subscribe,
   MAX_REFRESH_RETRY_WAIT_MS,
   REFRESH_TIMEOUT_MS,
   getAccessToken,
@@ -507,6 +510,22 @@ describe('session', () => {
       expect(await fresh).toBe('t3')
       expect(fetchStub).toHaveBeenCalledTimes(2) // the old one never retried
       expect(getAccessToken()).toBe('t3')
+    })
+
+    it('a refresh called off by sign-out leaves later state alone when it settles, and sign-out itself boots', async () => {
+      const listener = vi.fn()
+      const unsubscribe = subscribe(listener)
+      const old = refreshSession({ fetch: () => new Promise<Response>(() => {}), baseUrl: base })
+      clearSession()
+      expect(isBooted()).toBe(true) // signed out: the app knows where it stands
+      resetSessionForTests() // a fresh page (the test setup does this between tests)
+      listener.mockClear()
+
+      expect(await old).toBeNull()
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      expect(isBooted()).toBe(false)
+      expect(listener).not.toHaveBeenCalled()
+      unsubscribe()
     })
 
     it.each([
