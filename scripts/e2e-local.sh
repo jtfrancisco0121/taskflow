@@ -79,7 +79,7 @@ else
   else
     vhost_sweep_stale
     run_vhost="$(vhost_name)"
-    vhost_create "$run_vhost" "${TASKFLOW_RABBITMQ_USER:-taskflow}" || { echo "e2e-local: could not create the RabbitMQ vhost $run_vhost" >&2; exit 1; }
+    vhost_create "$run_vhost" "${TASKFLOW_RABBITMQ_USER:-taskflow}" || { echo "e2e-local: could not create the RabbitMQ vhost $run_vhost or give ${TASKFLOW_RABBITMQ_USER:-taskflow} rights on it: is the Compose rabbitmq service up?" >&2; exit 1; }
     vhost="$run_vhost"
     echo "e2e-local: the backend uses its own RabbitMQ vhost $vhost"
   fi

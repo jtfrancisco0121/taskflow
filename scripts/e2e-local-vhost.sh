@@ -53,6 +53,8 @@ vhost_delete() {
 }
 
 # Deletes e2e-local vhosts whose run is gone (its PID no longer runs): a run killed before its clean-up left them.
+# Best effort: a vhost that cannot be listed or deleted is warned about and the run goes on (PR #51 review); it
+# always succeeds, so the caller's set -e never stops a run over a leftover.
 vhost_sweep_stale() {
   local name pid
   while read -r name; do
@@ -61,8 +63,13 @@ vhost_sweep_stale() {
     pid="${pid%%-*}"
     case "$pid" in '' | *[!0-9]*) continue ;; esac
     kill -0 "$pid" 2>/dev/null && continue
-    vhost_delete "$name" && echo "e2e-local: removed the stale vhost $name"
+    if vhost_delete "$name"; then
+      echo "e2e-local: removed the stale vhost $name"
+    else
+      echo "e2e-local: could not remove the stale vhost $name (left for a later run)" >&2
+    fi
   done < <(rabbitmqctl_run list_vhosts --quiet --no-table-headers name 2>/dev/null)
+  return 0
 }
 
 vhost_self_test() {
@@ -74,7 +81,12 @@ vhost_self_test() {
   cat >"$fake" <<EOF
 #!/usr/bin/env bash
 echo "\$*" >>"$log"
+[ "\$1" = delete_vhost ] && [ -n "\${FAKE_DELETE_FAIL:-}" ] && exit 1
 [ "\$1" = set_permissions ] && [ -n "\${FAKE_PERMISSIONS_FAIL:-}" ] && exit 1
+if [ "\$1" = list_vhosts ] && [ -n "\${FAKE_DEAD_LAST:-}" ]; then
+  printf '%s\n' / "${VHOST_PREFIX}999999999-1-1"
+  exit 0
+fi
 if [ "\$1" = list_vhosts ]; then
   printf '%s\n' / "${VHOST_PREFIX}$$-1-1" "${VHOST_PREFIX}999999999-1-1" other-team "${VHOST_PREFIX}junk"
 fi
@@ -107,6 +119,11 @@ EOF
   E2E_RABBITMQCTL="$fake" vhost_sweep_stale >/dev/null
   grep -qx "delete_vhost ${VHOST_PREFIX}999999999-1-1" "$log" || fail "the dead run's vhost was not swept"
   [ "$(grep -c delete_vhost "$log")" = 1 ] || fail "the sweep deleted more than the dead run's vhost: $(cat "$log")"
+  # PR #51 review: a stale vhost that cannot be deleted, listed last, is warned about and the run goes on under set -e.
+  local swept
+  swept="$(set -e; FAKE_DEAD_LAST=1 FAKE_DELETE_FAIL=1 E2E_RABBITMQCTL="$fake" vhost_sweep_stale 2>&1; echo "went on")" || true
+  grep -q "went on" <<<"$swept" || fail "a failed stale-vhost delete stopped the run ($swept)"
+  grep -q "could not remove the stale vhost" <<<"$swept" || fail "a failed stale-vhost delete was not warned about ($swept)"
   # The backend e2e-local.sh starts runs on the run's vhost, which the exit trap deletes.
   local script
   script="$(dirname "${BASH_SOURCE[0]}")/e2e-local.sh"
