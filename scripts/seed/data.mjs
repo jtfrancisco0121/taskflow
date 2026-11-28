@@ -123,3 +123,64 @@ export const LOAD_FIELD = { name: 'Load score', type: 'NUMBER' }
 
 /** Load score of the i-th task of the big List; every 10th task has none. */
 export const loadScoreFor = (i) => (i % 10 === 9 ? undefined : (i * 37) % 1000)
+
+// ---- slice 10: the rest of the demo, so every screen has data ----
+
+/**
+ * Dependencies inside one List, by task index (`from` relates to `to`, seen from `from`). A task that waits on
+ * an unfinished task is blocked; `6` waits on a completed task, so it shows a resolved blocker.
+ */
+export const DEPENDENCIES = {
+  list: 'Sprint 12',
+  links: [
+    { from: 1, relation: 'WAITING_ON', to: 2 },
+    { from: 3, relation: 'WAITING_ON', to: 5 },
+    { from: 6, relation: 'WAITING_ON', to: 4 },
+    { from: 9, relation: 'BLOCKING', to: 10 },
+    { from: 8, relation: 'LINKED', to: 9 },
+  ],
+}
+
+/** Where a relation, seen from the path task, appears in GET /tasks/{id}/dependencies. */
+export const RELATION_GROUP = { WAITING_ON: 'waitingOn', BLOCKING: 'blocking', LINKED: 'linked' }
+
+/** True when a dependency list already holds `relation` to `otherTaskId` (a re-run creates nothing). */
+export const hasDependency = (list, relation, otherTaskId) =>
+  (list?.[RELATION_GROUP[relation]] ?? []).some((item) => item.task?.id === otherTaskId)
+
+/** Which tasks end up blocked: those waiting on (or blocked by) a task that is not complete. */
+export function blockedIndexes(links = DEPENDENCIES.links) {
+  const blocked = new Set()
+  for (const { from, relation, to } of links) {
+    if (relation === 'WAITING_ON' && statusIndexFor(to) !== 2) blocked.add(from)
+    if (relation === 'BLOCKING' && statusIndexFor(from) !== 2) blocked.add(to)
+  }
+  return blocked
+}
+
+/**
+ * Tasks of the first Space's List that the first member completes, so the "Done to QA" rule has runs and
+ * the owner's inbox has notifications (status change on a task they watch, and the rule's notice).
+ */
+export const AUTOMATION_RUNS = { list: 'Backlog', indexes: [0, 1, 2] }
+
+/** The demo service account on the Agent access screen (no key: a key is shown once, so the demo creates it live). */
+export const SERVICE_ACCOUNT = 'Demo agent'
+
+/**
+ * A rule's actions with `ownerId` added to every SEND_NOTIFICATION that lacks it (null fields dropped, as the API
+ * returns them), or null when there is nothing to change. An older demo database gets the owner's notices on a re-run.
+ */
+export function ownerNotifiedActions(actions, ownerId) {
+  if (!ownerId) return null
+  let changed = false
+  const out = actions.map((action) => {
+    const clean = Object.fromEntries(Object.entries(action).filter(([, v]) => v !== null && v !== undefined))
+    if (clean.type === 'SEND_NOTIFICATION' && !(clean.personIds ?? []).includes(ownerId)) {
+      changed = true
+      return { ...clean, personIds: [...(clean.personIds ?? []), ownerId] }
+    }
+    return clean
+  })
+  return changed ? out : null
+}
