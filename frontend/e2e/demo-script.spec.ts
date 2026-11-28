@@ -1,0 +1,197 @@
+import { expect, test, type APIRequestContext, type Page } from '@playwright/test'
+
+// docs/demo-script.md, checked step by step against a freshly seeded stack (node scripts/seed/demo.mjs). The seed is
+// not part of the normal e2e run, so this spec runs only with E2E_DEMO=1:
+//   E2E_DEMO=1 bash scripts/e2e-local.sh e2e/demo-script.spec.ts
+// Names come from scripts/seed/data.mjs (taskTitle, DEPENDENCIES, AUTOMATION_RUNS, SERVICE_ACCOUNT).
+
+const OWNER = { email: 'demo-owner@example.com', password: 'demo-password-2026' }
+
+test.skip(!process.env.E2E_DEMO, 'needs the seeded demo Workspace: set E2E_DEMO=1')
+
+type Node = { id: string; name: string; type: string }
+
+async function ownerToken(request: APIRequestContext) {
+  const res = await request.post('/api/v1/auth/signin', { data: OWNER })
+  expect(res.ok(), `demo owner sign-in: ${res.status()}`).toBe(true)
+  return ((await res.json()) as { accessToken: string }).accessToken
+}
+
+async function get<T>(request: APIRequestContext, token: string, path: string): Promise<T> {
+  const res = await request.get(`/api/v1${path}`, { headers: { Authorization: `Bearer ${token}` } })
+  expect(res.ok(), `GET ${path}: ${res.status()}`).toBe(true)
+  return (await res.json()) as T
+}
+
+/** The demo Workspace and the ids of the Lists the script visits, found by name. */
+async function demo(request: APIRequestContext, token: string) {
+  const workspaces = await get<{ items: Node[] }>(request, token, '/workspaces')
+  const ws = workspaces.items.find((w) => w.name === 'Demo')
+  expect(ws, 'the seeded Demo Workspace').toBeTruthy()
+  const children = async (parentId?: string) =>
+    (
+      await get<{ items: Node[] }>(
+        request,
+        token,
+        `/workspaces/${ws!.id}/tree${parentId ? `?parentId=${parentId}` : ''}`,
+      )
+    ).items
+  const find = (nodes: Node[], name: string) => {
+    const node = nodes.find((n) => n.name === name)
+    expect(node, name).toBeTruthy()
+    return node!
+  }
+  const roots = await children()
+  const backlog = find(await children(find(roots, 'Product').id), 'Backlog')
+  const sprints = find(await children(find(roots, 'Engineering').id), 'Sprints')
+  const sprint12 = find(await children(sprints.id), 'Sprint 12')
+  return { workspaceId: ws!.id, backlog: backlog.id, sprint12: sprint12.id }
+}
+
+const rowOf = (page: Page, title: string) => page.getByRole('row').filter({ hasText: title })
+const rowEl = (page: Page, title: string) => rowOf(page, title).locator('[data-task-id]')
+
+test('the demo script works on the seeded Workspace', async ({ page, request }) => {
+  test.setTimeout(120_000)
+  const token = await ownerToken(request)
+  const ids = await demo(request, token)
+
+  // Sign in as the demo owner.
+  await page.goto('/signin')
+  await page.getByLabel('Email').fill(OWNER.email)
+  await page.getByLabel('Password').fill(OWNER.password)
+  await page.getByRole('button', { name: 'Sign in' }).click()
+  await expect(page.getByRole('button', { name: 'Sign out' })).toBeVisible()
+
+  // 1. The shell and the List: Product > Backlog in the tree.
+  await expect(page.getByRole('treeitem', { name: 'Product' })).toBeVisible()
+  await page.goto(`/w/${ids.workspaceId}/l/${ids.backlog}`)
+  await expect(page.getByRole('heading', { name: 'Backlog', level: 1 })).toBeVisible()
+  const plan = 'Plan pricing page (Backlog #4)'
+  await expect(rowOf(page, plan)).toBeVisible()
+
+  // 2. Keyboard path: ?, j/k, x, s/p/a/d, Enter, Cmd+K.
+  await rowEl(page, plan).focus()
+  await page.keyboard.press('?')
+  const sheet = page.getByRole('dialog', { name: 'Keyboard shortcuts' })
+  await expect(sheet).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(sheet).toHaveCount(0)
+
+  await rowEl(page, plan).focus()
+  await page.keyboard.press('j')
+  await expect(rowEl(page, plan)).not.toBeFocused()
+  await page.keyboard.press('k')
+  await expect(rowEl(page, plan)).toBeFocused()
+  await page.keyboard.press('x')
+  await expect(page.getByRole('toolbar', { name: 'Bulk actions' })).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(page.getByRole('toolbar', { name: 'Bulk actions' })).toHaveCount(0)
+
+  for (const [key, option] of [
+    ['s', 'in progress'],
+    ['p', 'Urgent'],
+    ['a', 'Ana Silva'],
+    ['d', 'Tomorrow'],
+  ] as const) {
+    await rowEl(page, plan).focus()
+    await page.keyboard.press(key)
+    await expect(
+      page.getByRole('option', { name: option, exact: true }),
+      `${key} opens its editor`,
+    ).toBeVisible()
+    await page.keyboard.press('Escape')
+    await expect(page.getByRole('option', { name: option, exact: true })).toHaveCount(0)
+  }
+
+  await rowEl(page, plan).focus()
+  await page.keyboard.press('ControlOrMeta+k')
+  const palette = page.getByRole('dialog', { name: 'Command palette' })
+  await page.getByRole('combobox', { name: 'Search commands and tasks' }).fill('inbox')
+  await expect(palette.getByRole('option', { name: /Go to Inbox/ })).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(palette).toHaveCount(0)
+
+  await rowEl(page, plan).focus()
+  await page.keyboard.press('Enter')
+  await expect(page).toHaveURL(/\/t\//)
+  await page.getByRole('button', { name: 'Close task panel' }).click()
+  await expect(page).not.toHaveURL(/\/t\//)
+
+  // 3. Views and dependencies: Sprint 12 has blocked tasks.
+  await page.goto(`/w/${ids.workspaceId}/l/${ids.sprint12}`)
+  await expect(page.getByRole('heading', { name: 'Sprint 12', level: 1 })).toBeVisible()
+  const blocked = rowOf(page, 'Review search index (Sprint 12 #2)')
+  await expect(blocked.getByRole('img', { name: /^Blocked by/ })).toBeVisible()
+  expect(await page.getByRole('img', { name: /^Blocked by/ }).count()).toBeGreaterThanOrEqual(2)
+
+  await blocked.getByRole('link', { name: /Review search index/ }).click()
+  await expect(
+    page.getByRole('list', { name: 'Waiting on' }).getByRole('link', { name: /Sprint 12 #3/ }),
+  ).toBeVisible()
+  await page.getByRole('button', { name: 'Close task panel' }).click()
+  await page.getByRole('tab', { name: 'Board' }).click()
+  await expect(page.locator('[aria-label="Board"]')).toBeVisible()
+
+  // 4. Automations and the inbox.
+  await page.goto(`/w/${ids.workspaceId}/l/${ids.backlog}/automations`)
+  await expect(page.getByRole('article', { name: 'Done to QA' })).toBeVisible()
+  await page.getByRole('button', { name: 'History' }).click()
+  const history = page.getByRole('dialog', { name: 'Run history: Done to QA' })
+  await expect(history.getByText('Succeeded')).toHaveCount(3, { timeout: 15_000 })
+  await page.keyboard.press('Escape')
+
+  await page.goto(`/w/${ids.workspaceId}/inbox`)
+  await expect(page.getByRole('heading', { name: 'Inbox' })).toBeVisible()
+  await expect(page.getByText('A task is ready for QA').first()).toBeVisible()
+
+  // 5. An agent creates a task live: the Demo agent's key over MCP, the open List shows it without a reload.
+  await page.goto(`/w/${ids.workspaceId}/settings/service-accounts`)
+  await expect(page.getByText('Demo agent').first()).toBeVisible()
+  const auth = { Authorization: `Bearer ${token}` }
+  const accounts = await get<{ items: Node[] }>(
+    request,
+    token,
+    `/workspaces/${ids.workspaceId}/service-accounts`,
+  )
+  const agent = accounts.items.find((a) => a.name === 'Demo agent')!
+  const keysPath = `/api/v1/workspaces/${ids.workspaceId}/service-accounts/${agent.id}/api-keys`
+  const created = await request.post(keysPath, { headers: auth, data: { name: 'demo-script e2e' } })
+  expect(created.ok()).toBe(true)
+  const { key, secret } = (await created.json()) as { key: { id: string }; secret: string }
+  try {
+    await page.goto(`/w/${ids.workspaceId}/l/${ids.backlog}`)
+    await expect(page.getByRole('heading', { name: 'Backlog', level: 1 })).toBeVisible()
+    const table = page.getByRole('table', { name: 'Tasks' })
+    await expect(table).toBeVisible()
+    const before = Number(await table.getAttribute('aria-rowcount'))
+    const title = `Triage the onboarding bugs ${Date.now()}`
+    const mcp = await request.post('/api/v1/mcp', {
+      headers: { Authorization: `Bearer ${secret}`, Accept: 'application/json, text/event-stream' },
+      data: {
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'tools/call',
+        params: {
+          name: 'create_task',
+          arguments: { listId: ids.backlog, title, priority: 'HIGH' },
+        },
+      },
+    })
+    expect(mcp.ok()).toBe(true)
+    const body = (await mcp.json()) as { result?: { isError?: boolean } }
+    expect(body.result?.isError ?? false, JSON.stringify(body)).toBe(false)
+    // the open List gains the row live (the rows are virtualized, so the count says it, not the row itself)
+    await expect(table).toHaveAttribute('aria-rowcount', String(before + 1), { timeout: 15_000 })
+    await page.getByRole('button', { name: 'Command palette' }).click()
+    await page.getByRole('combobox', { name: 'Search commands and tasks' }).fill(title)
+    await page
+      .getByRole('dialog', { name: 'Command palette' })
+      .getByRole('option', { name: new RegExp(title) })
+      .click()
+    await page.getByRole('tab', { name: 'Activity' }).click()
+    await expect(page.getByText('Demo agent').first()).toBeVisible()
+  } finally {
+    await request.delete(`${keysPath}/${key.id}`, { headers: auth })
+  }
+})

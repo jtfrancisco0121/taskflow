@@ -1,7 +1,12 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import {
+  AUTOMATION_RUNS,
   BIG_LIST,
+  DEPENDENCIES,
+  SERVICE_ACCOUNT,
+  blockedIndexes,
+  hasDependency,
   CUSTOM_FIELDS,
   LOAD_FIELD,
   STRUCTURE,
@@ -85,4 +90,56 @@ test('the big List has a Load score Number field with values on most tasks', () 
   const scores = Array.from({ length: 50 }, (_, i) => loadScoreFor(i))
   assert.ok(scores.includes(undefined))
   assert.ok(scores.filter((s) => s !== undefined).every((s) => s >= 0 && s < 1000))
+})
+
+const listSize = (name) =>
+  STRUCTURE.flatMap((s) => [...s.lists, ...s.folders.flatMap((f) => f.lists)]).find((l) => l.name === name)?.tasks
+
+test('slice 10: the dependencies sit in a seeded List, never on one task twice, with some blocked and one resolved', () => {
+  const size = listSize(DEPENDENCIES.list)
+  assert.ok(size, `${DEPENDENCIES.list} is a seeded List`)
+  const pairs = new Set()
+  for (const { from, relation, to } of DEPENDENCIES.links) {
+    assert.ok(from >= 0 && from < size && to >= 0 && to < size, `${from}->${to} inside the List`)
+    assert.notEqual(from, to)
+    assert.ok(['WAITING_ON', 'BLOCKING', 'LINKED'].includes(relation))
+    const pair = [from, to].sort().join('-')
+    assert.ok(!pairs.has(pair), `one link per pair (${pair})`)
+    pairs.add(pair)
+  }
+  const blocked = blockedIndexes()
+  assert.ok(blocked.size >= 2, `blocked tasks: ${[...blocked]}`)
+  // a task that waits only on a completed task is not blocked: the resolved case
+  const resolved = DEPENDENCIES.links.find((l) => l.relation === 'WAITING_ON' && statusIndexFor(l.to) === 2)
+  assert.ok(resolved && !blocked.has(resolved.from))
+  assert.ok(DEPENDENCIES.links.some((l) => l.relation === 'LINKED'))
+})
+
+test('slice 10: blockedIndexes reads BLOCKING from the other side and ignores LINKED', () => {
+  assert.deepEqual([...blockedIndexes([{ from: 2, relation: 'BLOCKING', to: 7 }])], [7])
+  assert.deepEqual([...blockedIndexes([{ from: 4, relation: 'BLOCKING', to: 7 }])], [])
+  assert.deepEqual([...blockedIndexes([{ from: 1, relation: 'LINKED', to: 2 }])], [])
+})
+
+test('slice 10: hasDependency finds an existing link by relation and other task, so a re-run adds nothing', () => {
+  const list = { waitingOn: [{ dependencyId: 'd1', task: { id: 't2' } }], blocking: [], linked: [] }
+  assert.equal(hasDependency(list, 'WAITING_ON', 't2'), true)
+  assert.equal(hasDependency(list, 'BLOCKING', 't2'), false)
+  assert.equal(hasDependency(list, 'WAITING_ON', 't3'), false)
+  assert.equal(hasDependency(undefined, 'LINKED', 't2'), false)
+})
+
+test('slice 10: the automation-run tasks are in the first Space and start unfinished, so completing them runs the rule', () => {
+  const first = STRUCTURE[0]
+  const names = [...first.lists, ...first.folders.flatMap((f) => f.lists)].map((l) => l.name)
+  assert.ok(names.includes(AUTOMATION_RUNS.list), 'the rule lives on the first Space')
+  assert.ok(AUTOMATION_RUNS.indexes.length >= 2)
+  for (const i of AUTOMATION_RUNS.indexes) {
+    assert.ok(i < listSize(AUTOMATION_RUNS.list))
+    assert.notEqual(statusIndexFor(i), 2, `task ${i} is not seeded complete`)
+  }
+})
+
+test('slice 10: a demo service account has a stable name', () => {
+  assert.equal(SERVICE_ACCOUNT, 'Demo agent')
 })

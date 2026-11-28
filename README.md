@@ -17,6 +17,23 @@ search, create, update and delete tasks.
 - **Agent access:** service accounts, API keys and an MCP server (`/api/v1/mcp`).
 - **Light and dark themes**, and a command palette on Cmd+K / Ctrl+K.
 
+## Screenshots
+
+Light and Aurora (the dark theme), side by side. They come from the theme evidence run
+(`E2E_SCREENSHOTS_DIR=docs/screenshots bash scripts/e2e-local.sh e2e/theme-screens.spec.ts`), which also checks text
+contrast on every screen. For a guided tour of the seeded demo, see the [demo script](docs/demo-script.md).
+
+| Screen       | Light                                                               | Aurora                                                              |
+| ------------ | ------------------------------------------------------------------- | ------------------------------------------------------------------- |
+| List         | ![List, Light](docs/screenshots/list-light.png)                     | ![List, Aurora](docs/screenshots/list-dark.png)                     |
+| Board        | ![Board, Light](docs/screenshots/board-light.png)                   | ![Board, Aurora](docs/screenshots/board-dark.png)                   |
+| Table        | ![Table, Light](docs/screenshots/table-light.png)                   | ![Table, Aurora](docs/screenshots/table-dark.png)                   |
+| Calendar     | ![Calendar, Light](docs/screenshots/calendar-light.png)             | ![Calendar, Aurora](docs/screenshots/calendar-dark.png)             |
+| Task detail  | ![Task detail, Light](docs/screenshots/task-modal-light.png)        | ![Task detail, Aurora](docs/screenshots/task-modal-dark.png)        |
+| Automations  | ![Automations, Light](docs/screenshots/rule-card-light.png)         | ![Automations, Aurora](docs/screenshots/rule-card-dark.png)         |
+| Inbox        | ![Inbox, Light](docs/screenshots/inbox-light.png)                   | ![Inbox, Aurora](docs/screenshots/inbox-dark.png)                   |
+| Agent access | ![Agent access, Light](docs/screenshots/service-accounts-light.png) | ![Agent access, Aurora](docs/screenshots/service-accounts-dark.png) |
+
 ## Quick start
 
 You need Docker, Java 21 and Node 26 (see `frontend/.nvmrc`). The defaults need no `.env`.
@@ -112,6 +129,27 @@ The same key works on the REST API. Tool list, rate limits and idempotency keys:
 [decision 005](docs/decisions/005-agent-access.md) and, for automations and the inbox,
 [decision 009](docs/decisions/009-automations-notifications.md).
 
+## Design decisions
+
+The full reasoning is in [architecture section 6](docs/architecture.md#6-key-design-decisions) and the
+[decision records](docs/decisions). In short:
+
+- **One location tree in Postgres `ltree`.** Spaces, Folders and Lists share one table, so a view over a whole Space is
+  one indexed path lookup instead of a recursive query.
+- **Views are saved queries.** One compiler turns a view's filter, sort and grouping into SQL; List, Board, Table and
+  Calendar are only renderers of the same result.
+- **Custom field values as JSONB on the task.** Filtering and sorting on a field is one query with no join per field,
+  while field definitions stay relational so they can be inherited and validated
+  ([decision 007](docs/decisions/007-custom-fields.md)).
+- **Fractional ranks for order.** Dragging a card writes one row.
+- **Transactional outbox.** The change, its activity event and its outbox row commit together, so automations,
+  notifications and real-time updates are never lost or doubled
+  ([decision 009](docs/decisions/009-automations-notifications.md)).
+- **Optimistic locking.** Every task write carries its version (`If-Match`); a stale write gets 409 with the current
+  task instead of silently overwriting.
+- **Agents as first-class users.** Service accounts with their own API keys use the same REST API and an MCP server,
+  and their changes are tagged in the activity feed ([decision 005](docs/decisions/005-agent-access.md)).
+
 ## Project layout
 
 | Path        | What                                                               |
@@ -140,6 +178,7 @@ The API contract is `docs/api/openapi.json`, and the frontend generates its clie
 - [Product requirements](docs/PRD.md) and [architecture](docs/architecture.md)
 - [Decision records](docs/decisions)
 - [UI requirements](docs/ui/UI-PRD.md)
+- [Demo script](docs/demo-script.md): a 4-minute walkthrough of the seeded demo
 - [Guidance for AI agents](AGENTS.md)
 
 ## Status
