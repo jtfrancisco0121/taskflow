@@ -18,6 +18,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Function;
 import javax.crypto.spec.SecretKeySpec;
 import javax.sql.DataSource;
 import org.junit.jupiter.api.AfterEach;
@@ -148,22 +149,34 @@ class SignOutIdleTabIT extends IntegrationTest {
     assertThat(answer.text("/accessToken")).isNotBlank();
   }
 
+  /**
+   * Only POST to the exact sign-out path skips the bearer: a near miss (another path under it,
+   * another method, a trailing slash, other letter case; 14yq6g334bn part 3) still reads the token
+   * and refuses it. Each request is also sent with a valid token, which must not get that 401, so
+   * the 401 is the expired token's and not the route's.
+   */
   @Test
   void anExpiredAccessTokenIsStillRefusedEverywhereElse() {
     Resp up = signup();
     String expired = expiredAccessToken(up);
-
-    // The bearer filter's own answer: the token was read and refused, not skipped.
-    for (Resp refused :
+    String valid = up.text("/accessToken");
+    List<Function<String, Resp>> requests =
         List.of(
-            get("/api/v1/me", expired),
-            post("/api/v1/workspaces", expired, Map.of("name", "x")),
-            post("/api/v1/auth/signout/x", expired, null),
-            get("/api/v1/auth/signout", expired))) {
+            token -> get("/api/v1/me", token),
+            token -> post("/api/v1/workspaces", token, Map.of("name", "x")),
+            token -> post("/api/v1/auth/signout/x", token, null),
+            token -> get("/api/v1/auth/signout", token),
+            token -> post("/api/v1/auth/signout/", token, null),
+            token -> post("/api/v1/auth/SignOut", token, null),
+            token -> post("/api/v1/auth/SIGNOUT", token, null));
+
+    for (var request : requests) {
+      // The bearer filter's own answer: the token was read and refused, not skipped.
+      Resp refused = request.apply(expired);
       assertThat(refused.status()).isEqualTo(401);
       assertThat(refused.text("/detail")).isEqualTo("Missing, invalid or expired access token");
+      assertThat(request.apply(valid).status()).isNotEqualTo(401);
     }
-    assertThat(get("/api/v1/me", up.text("/accessToken")).status()).isEqualTo(200);
   }
 
   /**
@@ -233,7 +246,9 @@ class SignOutIdleTabIT extends IntegrationTest {
 
   /**
    * PR #36 /code-review, AuthService.java:406: an expired, never-rotated token takes the pending
-   * row and the locked revoke. A burst of sign-outs with it must not queue on 2 s lock waits.
+   * row and the locked revoke. A burst of sign-outs with it must not queue on 2 s lock waits: none
+   * may take as long as one lock wait (the bound is the lock timeout itself, not a tighter guess
+   * that a loaded machine could miss; 14yq6g334bn part 3).
    */
   @Test
   void aBurstOfSignOutsWithAnExpiredTokenDoesNotWaitOnLocks() throws Exception {
@@ -258,7 +273,8 @@ class SignOutIdleTabIT extends IntegrationTest {
       millis.add(f.get());
     }
 
-    assertThat(millis).allSatisfy(ms -> assertThat(ms).isLessThan(1_500L));
+    assertThat(millis)
+        .allSatisfy(ms -> assertThat(ms).isLessThan(AuthService.LOCK_WAIT.toMillis()));
     assertThat(liveTokensIn(family)).isZero();
     assertThat(pendingRow(family)).isFalse();
   }
@@ -266,7 +282,7 @@ class SignOutIdleTabIT extends IntegrationTest {
   private static void lock(Connection c, UUID family) throws Exception {
     try (PreparedStatement s =
         c.prepareStatement("SELECT pg_advisory_xact_lock(hashtextextended(?, 0))")) {
-      s.setString(1, "refresh_family:" + family);
+      s.setString(1, AuthService.familyLockKey(family));
       s.execute();
     }
   }

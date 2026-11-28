@@ -159,6 +159,38 @@ class AuthServiceSignOutTest {
     }
   }
 
+  /**
+   * 14yq6g334bn part 3 (PR #39 /code-review): with contention on both, this sign-out wrote no
+   * pending row, so the WARN must not say its pending revocation ends the family; it names what
+   * does.
+   */
+  @Test
+  void theWarnNamesWhatEndsTheFamily() {
+    jdbc.failures.put(Step.PENDING, sqlState("55P03"));
+    jdbc.failures.put(Step.LOCK, sqlState("55P03"));
+
+    auth.signOut(RAW);
+
+    assertThat(at(Level.WARN))
+        .singleElement()
+        .satisfies(e ->
+            assertThat(e.getFormattedMessage())
+                .doesNotContain("its pending revocation")
+                .contains("another transaction holds its pending row, or it has no live token"));
+
+    logs.list.clear();
+    jdbc.steps.clear();
+    jdbc.failures.remove(Step.PENDING);
+
+    auth.signOut(RAW);
+
+    assertThat(at(Level.WARN))
+        .singleElement()
+        .satisfies(e ->
+            assertThat(e.getFormattedMessage())
+                .contains("its pending revocation ends it on the next refresh"));
+  }
+
   @Test
   void aDatabaseErrorOnTheLockedAttemptIsAlsoDeferredToThePendingRow() {
     jdbc.failures.put(Step.LOCK, new DataAccessResourceFailureException("connection lost"));

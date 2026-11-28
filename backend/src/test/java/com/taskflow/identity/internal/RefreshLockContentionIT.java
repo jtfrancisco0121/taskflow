@@ -71,7 +71,7 @@ class RefreshLockContentionIT extends IntegrationTest {
     c.setAutoCommit(false);
     try (PreparedStatement s =
         c.prepareStatement("SELECT pg_advisory_xact_lock(hashtextextended(?, 0))")) {
-      s.setString(1, "refresh_family:" + family);
+      s.setString(1, AuthService.familyLockKey(family));
       s.execute();
     }
     return c;
@@ -90,7 +90,7 @@ class RefreshLockContentionIT extends IntegrationTest {
             + " hashtextextended(?, 0)",
         Integer.class,
         holderPid,
-        "refresh_family:" + family);
+        AuthService.familyLockKey(family));
   }
 
   private int liveTokensIn(UUID family) {
