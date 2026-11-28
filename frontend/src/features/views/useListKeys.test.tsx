@@ -126,6 +126,27 @@ describe('List row keys (CAP-7)', () => {
     }
   })
 
+  // 14yq6g334bn part 4 (flake-epic review): the negative case of the focus return (ListEditors handFocusBack). When an
+  // editor closes because focus already moved to another control, that control keeps the focus.
+  it('an editor that closes because focus moved to another control leaves the focus there', async () => {
+    serve()
+    const user = userEvent.setup()
+    await renderList()
+    rowOf(1).focus()
+    await user.keyboard('s')
+    expect(useViewStore.getState().openEditor).toEqual({ taskId: 't1', field: 'status' })
+    await waitFor(() => expect(document.querySelector('[data-tf-floating]')).not.toBeNull())
+    const other = screen.getByRole('button', { name: 'Edit Title of ACME-2' })
+    other.focus()
+    await waitFor(() => expect(useViewStore.getState().openEditor).toBeNull())
+    await waitFor(() => expect(document.querySelector('[data-tf-floating]')).toBeNull())
+    // Past Radix's deferred focus return and a few frames: the focus stays on the control it moved to.
+    await new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve, 0)))
+    await new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve, 0)))
+    expect(other).toHaveFocus()
+    expect(screen.getByRole('button', { name: 'Status of ACME-1' })).not.toHaveFocus()
+  })
+
   it('the key right after an editor closes is a row key again, before any deferred focus return runs', async () => {
     serve()
     // delay: null sends every key in one go, with no timer between them: Radix gives focus back to the trigger
