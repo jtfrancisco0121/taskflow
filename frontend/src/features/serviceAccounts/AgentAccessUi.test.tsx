@@ -1,4 +1,4 @@
-import { screen, waitFor, within } from '@testing-library/react'
+import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { Route, Routes } from 'react-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -325,6 +325,51 @@ describe('slice 9c agent access', () => {
     await new Promise((r) => setTimeout(r, 50))
     expect(stub.count('DELETE', /api-keys/)).toBe(0)
     expect(useToastStore.getState().toasts).toEqual([])
+  })
+
+  it('9c-6e: two submits before the dialog re-renders send one create (14yq6g334bn part 3)', async () => {
+    let answer: (r: Response) => void = () => {}
+    const stub = installFetch({
+      [`GET ${ONE}/api-keys`]: () => json([]),
+      [`POST ${ONE}/api-keys`]: () => new Promise<Response>((resolve) => (answer = resolve)),
+    })
+    const user = userEvent.setup()
+    renderWithProviders(<KeysTab workspaceId={WS} accountId="sa1" />)
+    await screen.findByRole('heading', { name: 'No keys yet' })
+    await user.click(screen.getByRole('button', { name: 'Create key' }))
+    const create = screen.getByRole('dialog', { name: 'Create key' })
+    await user.type(within(create).getByLabelText('Name'), 'CI-1')
+    const form = within(create).getByLabelText('Name').closest('form')!
+    // Both land before the pending state renders (TanStack notifies on a later tick): a double click or Enter twice.
+    fireEvent.submit(form)
+    fireEvent.submit(form)
+    await within(create).findByRole('button', { name: 'Creating…' })
+    await new Promise((r) => setTimeout(r, 20))
+    expect(stub.count('POST', /api-keys$/)).toBe(1)
+    answer(json({ key: key(), secret: SECRET }, 201))
+    expect(await screen.findByRole('dialog', { name: 'Key CI-1 created' })).toBeVisible()
+  })
+
+  it('9c-6f: a failed create can be submitted again', async () => {
+    let posts = 0
+    const stub = installFetch({
+      [`GET ${ONE}/api-keys`]: () => json([]),
+      [`POST ${ONE}/api-keys`]: () =>
+        ++posts === 1
+          ? problem(500, 'internal', 'Nope')
+          : json({ key: key(), secret: SECRET }, 201),
+    })
+    const user = userEvent.setup()
+    renderWithProviders(<KeysTab workspaceId={WS} accountId="sa1" />)
+    await screen.findByRole('heading', { name: 'No keys yet' })
+    await user.click(screen.getByRole('button', { name: 'Create key' }))
+    const create = screen.getByRole('dialog', { name: 'Create key' })
+    await user.type(within(create).getByLabelText('Name'), 'CI-1')
+    await user.click(within(create).getByRole('button', { name: 'Create key' }))
+    await within(create).findByText('Nope')
+    await user.click(within(create).getByRole('button', { name: 'Create key' }))
+    expect(await screen.findByRole('dialog', { name: 'Key CI-1 created' })).toBeVisible()
+    expect(stub.count('POST', /api-keys$/)).toBe(2)
   })
 
   it('9c-7: a member who opens an account URL sees the 403 copy, no keys and no Create key', async () => {
