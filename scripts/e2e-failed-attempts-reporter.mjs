@@ -21,6 +21,9 @@ const BASELINE_RUNS = 5
 const history = (value) =>
   (Array.isArray(value) ? value : [value]).filter((ms) => Number.isFinite(ms))
 
+/** The baseline key of a test: its spec file and titles, so one title in two files keeps two histories (PR #51). */
+const historyKey = (test) => test.titlePath().slice(2).join(' > ')
+
 const median = (values) => {
   if (values.length === 0) return undefined
   const sorted = [...values].sort((a, b) => a - b)
@@ -75,13 +78,13 @@ export default class FailedAttemptsReporter {
       this.slow.push({ title: test.titlePath().slice(3).join(' > '), duration: result.duration, timeout: test.timeout })
     } else if (this.baselineFile && result.status === 'passed' && Number.isFinite(result.duration)) {
       const title = test.titlePath().slice(3).join(' > ')
-      const before = median(history(this.before[title]))
+      const before = median(history(this.before[historyKey(test)]))
       if (Number.isFinite(before) && result.duration >= 2 * before && result.duration - before >= 10_000) {
         this.jumps.push({ title, duration: result.duration, before, timeout: test.timeout })
       }
     }
     if (this.baselineFile && result.status === 'passed' && Number.isFinite(result.duration)) {
-      this.durations[test.titlePath().slice(3).join(' > ')] = result.duration
+      this.durations[historyKey(test)] = result.duration
     }
     if (!BAD.has(result.status)) return
     const attempts = this.failed.get(test) ?? []
@@ -229,7 +232,7 @@ function selfTest() {
     // in baselineFile; small or slight changes are not, and the baseline keeps tests this run did not run
     // (14yq6g334bn part 4).
     const baseline = join(dir, 'durations.json')
-    writeFileSync(baseline, JSON.stringify({ jumped: 10_000, steady: 10_000, quick: 1_000, untouched: 5_000 }))
+    writeFileSync(baseline, JSON.stringify({ 'a.spec.ts > jumped': 10_000, 'a.spec.ts > steady': 10_000, 'a.spec.ts > quick': 1_000, 'a.spec.ts > untouched': 5_000 }))
     const jumpOut = join(dir, 'jumps.json')
     const jumpy = new FailedAttemptsReporter({ outputFile: jumpOut, baselineFile: baseline })
     jumpy.onBegin({})
@@ -244,14 +247,14 @@ function selfTest() {
     check(jumps.length === 1 && jumps[0].title === 'jumped' && jumps[0].before === 10_000 && jumps[0].duration === 40_000,
       `a big jump under half the budget is listed (${JSON.stringify(jumps)})`)
     const kept = JSON.parse(readFileSync(baseline, 'utf8'))
-    check(JSON.stringify(kept.jumped) === '[10000,40000]' && JSON.stringify(kept['new one']) === '[30000]' &&
-      JSON.stringify(kept.untouched) === '[5000]',
+    check(JSON.stringify(kept['a.spec.ts > jumped']) === '[10000,40000]' && JSON.stringify(kept['a.spec.ts > new one']) === '[30000]' &&
+      JSON.stringify(kept['a.spec.ts > untouched']) === '[5000]',
       `the baseline adds this run to each test's history and keeps tests not run (${JSON.stringify(kept)})`)
     // Review prl-r1: slow drift must not become the new normal. Against the median of the last runs, a test that
     // creeps 10 -> 14 -> 18 -> 25 s is named at 25 s (each step alone is under 2x), and a jump that stays is still
     // named on the next run, until it is most of the history.
     const driftFile = join(dir, 'drift.json')
-    writeFileSync(driftFile, JSON.stringify({ creep: [10_000, 10_000, 10_000], stays: [10_000, 10_000, 10_000] }))
+    writeFileSync(driftFile, JSON.stringify({ 'a.spec.ts > creep': [10_000, 10_000, 10_000], 'a.spec.ts > stays': [10_000, 10_000, 10_000] }))
     const runOnce = (durations) => {
       const out = join(dir, 'drift-out.json')
       const r = new FailedAttemptsReporter({ outputFile: out, baselineFile: driftFile })
@@ -265,8 +268,22 @@ function selfTest() {
     check(JSON.stringify(runOnce({ creep: 18_000, stays: 40_000 })) === '["stays"]', 'a jump that stays is named again')
     const third = runOnce({ creep: 25_000 })
     check(JSON.stringify(third) === '["creep"]', `a slow creep is named against the median (${JSON.stringify(third)})`)
-    const history = JSON.parse(readFileSync(driftFile, 'utf8')).creep
+    const history = JSON.parse(readFileSync(driftFile, 'utf8'))['a.spec.ts > creep']
     check(Array.isArray(history) && history.length <= 5, `the history is capped (${JSON.stringify(history)})`)
+    // PR #51 review: the history is kept per file and title, so the same title in another spec file is not compared
+    // with it.
+    const sameFile = join(dir, 'same-title.json')
+    writeFileSync(sameFile, JSON.stringify({ 'a.spec.ts > same': [10_000, 10_000, 10_000] }))
+    const sameOut = join(dir, 'same-out.json')
+    const same = new FailedAttemptsReporter({ outputFile: sameOut, baselineFile: sameFile })
+    same.onBegin({})
+    const inFile = (file) => ({ titlePath: () => ['', 'chromium', file, 'same'], location: { file }, outcome: () => 'expected', repeatEachIndex: 0, timeout: 90_000 })
+    same.onTestEnd(inFile('b.spec.ts'), { status: 'passed', retry: 0, duration: 40_000, attachments: [] })
+    same.onEnd()
+    check(bigJumps(JSON.parse(readFileSync(sameOut, 'utf8'))).length === 0, 'the same title in another file is not a jump')
+    const sameKept = JSON.parse(readFileSync(sameFile, 'utf8'))
+    check(JSON.stringify(sameKept['a.spec.ts > same']) === '[10000,10000,10000]' && JSON.stringify(sameKept['b.spec.ts > same']) === '[40000]',
+      `histories are kept per file (${JSON.stringify(sameKept)})`)
     check(bigJumps({}).length === 0, 'a report without jumps lists none')
     // No baseline file yet (a first run): nothing is a jump, and the file is written.
     const fresh = join(dir, 'fresh', 'durations.json')
