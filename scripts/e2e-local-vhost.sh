@@ -31,10 +31,14 @@ vhost_name() {
   echo "${VHOST_PREFIX}$$-$(date +%s)-${RANDOM}"
 }
 
-# vhost_create <name> <user>: adds the vhost and gives the backend's user full rights on it.
+# vhost_create <name> <user>: adds the vhost and gives the backend's user full rights on it. When the rights cannot
+# be set, the vhost just added is deleted again, so a failed create leaves nothing behind (review prl-r1).
 vhost_create() {
-  rabbitmqctl_run add_vhost "$1" >/dev/null &&
-    rabbitmqctl_run set_permissions -p "$1" "$2" '.*' '.*' '.*' >/dev/null
+  rabbitmqctl_run add_vhost "$1" >/dev/null || return 1
+  if ! rabbitmqctl_run set_permissions -p "$1" "$2" '.*' '.*' '.*' >/dev/null; then
+    vhost_delete "$1" || true
+    return 1
+  fi
 }
 
 # vhost_delete <name>: removes a vhost this script made; refuses any other name.
@@ -70,6 +74,7 @@ vhost_self_test() {
   cat >"$fake" <<EOF
 #!/usr/bin/env bash
 echo "\$*" >>"$log"
+[ "\$1" = set_permissions ] && [ -n "\${FAKE_PERMISSIONS_FAIL:-}" ] && exit 1
 if [ "\$1" = list_vhosts ]; then
   printf '%s\n' / "${VHOST_PREFIX}$$-1-1" "${VHOST_PREFIX}999999999-1-1" other-team "${VHOST_PREFIX}junk"
 fi
@@ -88,6 +93,12 @@ EOF
   grep -qx "set_permissions -p $a taskflow .\* .\* .\*" "$log" || fail "the backend user got no rights on $a"
   E2E_RABBITMQCTL="$fake" vhost_delete "$a" || fail "vhost_delete of its own vhost failed"
   grep -qx "delete_vhost $a" "$log" || fail "delete_vhost $a was not called"
+  # Review prl-r1: add_vhost worked but set_permissions failed: the half-made vhost is deleted, not left behind.
+  : >"$log"
+  if FAKE_PERMISSIONS_FAIL=1 E2E_RABBITMQCTL="$fake" vhost_create "$b" taskflow 2>/dev/null; then
+    fail "vhost_create succeeded although set_permissions failed"
+  fi
+  grep -qx "delete_vhost $b" "$log" || fail "a vhost whose permissions failed was not deleted"
   : >"$log"
   if E2E_RABBITMQCTL="$fake" vhost_delete / 2>/dev/null; then fail "vhost_delete accepted the default vhost"; fi
   if E2E_RABBITMQCTL="$fake" vhost_delete other-team 2>/dev/null; then fail "vhost_delete accepted a foreign vhost"; fi
