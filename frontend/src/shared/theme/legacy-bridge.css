@@ -16,28 +16,22 @@
 
   --color-red-50: var(--tf-danger-soft);
   --color-red-200: var(--tf-danger);
-  --color-red-300: var(--tf-danger);
   --color-red-700: var(--tf-danger);
   --color-red-800: var(--tf-fg);
-  --color-red-900: var(--tf-fg);
 
   --color-amber-50: var(--tf-warn-soft);
   --color-amber-100: var(--tf-warn-soft);
   --color-amber-200: var(--tf-status-review);
-  --color-amber-500: var(--tf-status-review);
   --color-amber-800: var(--tf-fg);
   --color-amber-900: var(--tf-fg);
 
   --color-blue-50: var(--tf-blue-soft);
   --color-blue-100: var(--tf-blue-soft);
-  --color-blue-600: var(--tf-accent);
   --color-blue-700: var(--tf-accent);
   --color-blue-900: var(--tf-fg);
 
   --color-sky-100: var(--tf-blue-soft);
   --color-sky-800: var(--tf-fg);
-
-  --color-green-700: var(--tf-status-done);
 
   --color-violet-100: var(--tf-accent-soft);
   --color-violet-800: var(--tf-fg);
