@@ -179,4 +179,37 @@ describe('KeysTab', () => {
     expect(await screen.findByText('Revoked')).toBeVisible()
     expect(stub.count('DELETE', /api-keys/)).toBe(2)
   })
+  // PR #51 review: reopening the dialog while a revoke is still in flight must not clear that request, or a second
+  // DELETE can go out; the reopened dialog keeps Revoke disabled until the first answers.
+  it('KEY-4: a dialog reopened while a revoke is in flight keeps it pending and sends no second DELETE', async () => {
+    const user = userEvent.setup()
+    let release: () => void = () => {}
+    const gate = new Promise<void>((resolve) => (release = resolve))
+    let revoked = false
+    const stub = installFetch({
+      [`GET ${BASE}/api-keys`]: () => json([key({ status: revoked ? 'REVOKED' : 'ACTIVE' })]),
+      [`DELETE ${BASE}/api-keys/:id`]: async () => {
+        await gate
+        revoked = true
+        return new Response(null, { status: 204 })
+      },
+    })
+    renderWithProviders(<KeysTab workspaceId="w1" accountId="sa1" />)
+    await user.click(await screen.findByRole('button', { name: 'Revoke key CI-1' }))
+    let dialog = screen.getByRole('dialog', { name: 'Revoke key' })
+    await user.click(within(dialog).getByRole('button', { name: 'Revoke' }))
+    await waitFor(() => expect(stub.count('DELETE', /api-keys/)).toBe(1))
+    await user.click(within(dialog).getByRole('button', { name: 'Cancel' }))
+    await waitFor(() =>
+      expect(screen.queryByRole('dialog', { name: 'Revoke key' })).not.toBeInTheDocument(),
+    )
+    await user.click(screen.getByRole('button', { name: 'Revoke key CI-1' }))
+    dialog = screen.getByRole('dialog', { name: 'Revoke key' })
+    expect(within(dialog).getByRole('button', { name: 'Revoke' })).toBeDisabled()
+    await user.click(within(dialog).getByRole('button', { name: 'Revoke' }))
+    expect(stub.count('DELETE', /api-keys/)).toBe(1)
+    release()
+    expect(await screen.findByText('Revoked')).toBeVisible()
+    expect(stub.count('DELETE', /api-keys/)).toBe(1)
+  })
 })

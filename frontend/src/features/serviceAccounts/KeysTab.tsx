@@ -98,8 +98,9 @@ function RevokeButton({
         variant="danger"
         aria-label={`Revoke key ${apiKey.name}`}
         onClick={() => {
-          // A failed revoke's error belongs to that attempt: a reopened dialog starts clean (14yq6g334bn).
-          revoke.reset()
+          // A failed revoke's error belongs to that attempt: a reopened dialog starts clean (14yq6g334bn). A revoke
+          // still in flight is kept, so the reopened dialog stays pending and cannot send a second DELETE (PR #51).
+          if (!revoke.isPending) revoke.reset()
           setConfirming(true)
         }}
       >
