@@ -5,7 +5,12 @@
 // as a retry guard only (the server forgets keys after 24 hours).
 //   node scripts/seed/demo.mjs
 import {
+  AUTOMATION_RUNS,
   BIG_LIST,
+  DEPENDENCIES,
+  SERVICE_ACCOUNT,
+  hasDependency,
+  ownerNotifiedActions,
   CUSTOM_FIELDS,
   LOAD_FIELD,
   MEMBERS,
@@ -37,7 +42,7 @@ const CONCURRENCY = 8
 
 const counts = {}
 const count = (kind, how) => {
-  counts[kind] ??= { created: 0, existing: 0 }
+  counts[kind] ??= { created: 0, existing: 0, updated: 0 }
   counts[kind][how]++
 }
 
@@ -218,14 +223,18 @@ async function ensureFields(owner, spaceId, defs = CUSTOM_FIELDS) {
 /**
  * The demo rule "Done to QA" on a Space, found by its name: when a task is completed it gets a comment
  * and the reviewer (the first demo member) is notified. Marking a task Done shows "by automation Done to
- * QA" in its activity and raises the reviewer's bell.
+ * QA" in its activity and raises the reviewer's and the owner's bell.
  */
-async function ensureAutomation(owner, spaceId, reviewerId) {
+async function ensureAutomation(owner, spaceId, reviewerId, ownerId) {
   const name = 'Done to QA'
   const existing = (await owner.call('GET', `/api/v1/locations/${spaceId}/automations`)).rules ?? []
-  if (existing.some((r) => r.name === name && !r.inherited)) {
-    count('automation', 'existing')
-    return
+  const found = existing.find((r) => r.name === name && !r.inherited)
+  if (found) {
+    // a rule seeded before the owner was a recipient gets the owner added, so the owner's inbox fills
+    const actions = ownerNotifiedActions(found.actions ?? [], ownerId)
+    if (!actions) return count('automation', 'existing')
+    await owner.call('PATCH', `/api/v1/automations/${found.id}`, { actions }, { ifMatch: `"${found.version}"` })
+    return count('automation', 'updated')
   }
   await owner.call(
     'POST',
@@ -237,7 +246,7 @@ async function ensureAutomation(owner, spaceId, reviewerId) {
         { type: 'ADD_COMMENT', text: 'Ready for QA.' },
         {
           type: 'SEND_NOTIFICATION',
-          personIds: [reviewerId],
+          personIds: [reviewerId, ownerId].filter(Boolean),
           message: 'A task is ready for QA',
         },
       ],
@@ -274,6 +283,7 @@ async function seedList(owner, workspaceId, listId, listName, total, memberIds, 
   const statuses = (await owner.call('GET', `/api/v1/locations/${listId}/statuses`)).statuses ?? []
   const existing = new Map((await pagedItems(owner, `/api/v1/tasks?locationId=${listId}`)).map((t) => [t.title, t]))
   let progress = 0
+  const byIndex = []
   await pool(Array.from({ length: total }, (_, i) => i), CONCURRENCY, async (i) => {
     const title = taskTitle(listName, i)
     let task = existing.get(title)
@@ -296,6 +306,7 @@ async function seedList(owner, workspaceId, listId, listName, total, memberIds, 
       )
       count('task', 'created')
     }
+    byIndex[i] = task
     if (fields) await seedValues(owner, task, i, fields)
     if (hasSubtask(i) && total < 1000) {
       if (existing.has(subtaskTitle(title))) count('subtask', 'existing')
@@ -320,6 +331,58 @@ async function seedList(owner, workspaceId, listId, listName, total, memberIds, 
     }
     if (++progress % 500 === 0) console.log(`  ${listName}: ${progress}/${total}`)
   })
+  return byIndex
+}
+
+// ---- slice 10: dependencies, automation runs, notifications, a service account ----
+
+/** Adds each demo dependency the List lacks (looked up from the path task's side). */
+async function ensureDependencies(owner, tasks) {
+  for (const { from, relation, to } of DEPENDENCIES.links) {
+    const [a, b] = [tasks[from], tasks[to]]
+    if (!a || !b) throw new Error(`dependency ${from}->${to}: task missing in ${DEPENDENCIES.list}`)
+    const list = await owner.call('GET', `/api/v1/tasks/${a.id}/dependencies`)
+    if (hasDependency(list, relation, b.id)) {
+      count('dependency', 'existing')
+      continue
+    }
+    // the path task's current ETag: an earlier link may have changed its version
+    const current = await owner.call('GET', `/api/v1/tasks/${a.id}`)
+    await owner.call(
+      'POST',
+      `/api/v1/tasks/${a.id}/dependencies`,
+      { otherTaskId: b.id, relation },
+      { key: keyFor('dependency', a.id, relation, b.id), ifMatch: `"${current.version}"` },
+    )
+    count('dependency', 'created')
+  }
+}
+
+/**
+ * A member completes a few tasks of the rule's Space: the "Done to QA" rule runs (run history, a comment
+ * "by automation") and the owner, who watches the tasks they created, gets inbox notifications. A task that
+ * is already complete is left alone, so a re-run completes nothing.
+ */
+async function ensureAutomationRuns(member, listId, tasks) {
+  const statuses = (await member.call('GET', `/api/v1/locations/${listId}/statuses`)).statuses ?? []
+  const complete = statuses.find((s) => s.name === 'complete')
+  if (!complete) throw new Error(`${AUTOMATION_RUNS.list} has no "complete" status`)
+  for (const i of AUTOMATION_RUNS.indexes) {
+    const task = await member.call('GET', `/api/v1/tasks/${tasks[i].id}`)
+    if (task.statusId === complete.id) {
+      count('rulerun', 'existing')
+      continue
+    }
+    await member.call('PATCH', `/api/v1/tasks/${task.id}`, { statusId: complete.id }, { ifMatch: `"${task.version}"` })
+    count('rulerun', 'created')
+  }
+}
+
+async function ensureServiceAccount(owner, workspaceId) {
+  const path = `/api/v1/workspaces/${workspaceId}/service-accounts`
+  if ((await pagedItems(owner, path)).some((a) => a.name === SERVICE_ACCOUNT)) return count('serviceacct', 'existing')
+  await owner.call('POST', path, { name: SERVICE_ACCOUNT }, { key: keyFor('service-account', workspaceId) })
+  count('serviceacct', 'created')
 }
 
 async function main() {
@@ -329,31 +392,41 @@ async function main() {
   const workspaceId = await ensureWorkspace(owner)
   const memberIds = await ensureMembers(owner, workspaceId)
   if (memberIds.length === 0) throw new Error('the demo Workspace has no members to assign')
+  const ownerId = (await pagedItems(owner, `/api/v1/workspaces/${workspaceId}/members`)).find(
+    (m) => m.email === OWNER.email,
+  )?.userId
+  const seeded = {}
 
   for (const [n, space] of STRUCTURE.entries()) {
     const spaceId = await ensureLocation(owner, workspaceId, null, 'SPACE', space.space)
     // Custom fields live on the first demo Space and reach every List below it.
     const fields = n === 0 ? await ensureFields(owner, spaceId) : undefined
-    if (n === 0) await ensureAutomation(owner, spaceId, memberIds[0])
+    if (n === 0) await ensureAutomation(owner, spaceId, memberIds[0], ownerId)
     for (const list of space.lists) {
       const listId = await ensureLocation(owner, workspaceId, spaceId, 'LIST', list.name)
-      await seedList(owner, workspaceId, listId, list.name, list.tasks, memberIds, fields)
+      seeded[list.name] = { listId, tasks: await seedList(owner, workspaceId, listId, list.name, list.tasks, memberIds, fields) }
     }
     for (const folder of space.folders) {
       const folderId = await ensureLocation(owner, workspaceId, spaceId, 'FOLDER', folder.name)
       for (const list of folder.lists) {
         const listId = await ensureLocation(owner, workspaceId, folderId, 'LIST', list.name)
-        await seedList(owner, workspaceId, listId, list.name, list.tasks, memberIds, fields)
+        seeded[list.name] = { listId, tasks: await seedList(owner, workspaceId, listId, list.name, list.tasks, memberIds, fields) }
       }
     }
   }
+  await ensureDependencies(owner, seeded[DEPENDENCIES.list].tasks)
+  const reviewer = new Session(MEMBERS[0].email, MEMBERS[0].displayName)
+  const runs = seeded[AUTOMATION_RUNS.list]
+  await ensureAutomationRuns(reviewer, runs.listId, runs.tasks)
+  await ensureServiceAccount(owner, workspaceId)
   const loadSpace = await ensureLocation(owner, workspaceId, null, 'SPACE', BIG_LIST.space)
   const bigList = await ensureLocation(owner, workspaceId, loadSpace, 'LIST', BIG_LIST.list)
   const loadFields = await ensureFields(owner, loadSpace, [LOAD_FIELD])
   await seedList(owner, workspaceId, bigList, BIG_LIST.list, BIG_LIST.count, memberIds, loadFields)
 
   console.log('\nCreated / already there:')
-  for (const [kind, c] of Object.entries(counts)) console.log(`  ${kind.padEnd(10)} ${c.created} / ${c.existing}`)
+  for (const [kind, c] of Object.entries(counts))
+    console.log(`  ${kind.padEnd(10)} ${c.created} / ${c.existing}${c.updated ? ` (${c.updated} updated)` : ''}`)
   console.log(`\nTotal created this run: ${Object.values(counts).reduce((n, c) => n + c.created, 0)}`)
   console.log(`\nSign in (password ${PASSWORD}) as:`)
   console.log(`  ${OWNER.email}   owner of "${WORKSPACE}"`)
