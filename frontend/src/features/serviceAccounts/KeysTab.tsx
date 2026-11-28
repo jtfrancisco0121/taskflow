@@ -97,7 +97,11 @@ function RevokeButton({
       <Button
         variant="danger"
         aria-label={`Revoke key ${apiKey.name}`}
-        onClick={() => setConfirming(true)}
+        onClick={() => {
+          // A failed revoke's error belongs to that attempt: a reopened dialog starts clean (14yq6g334bn).
+          revoke.reset()
+          setConfirming(true)
+        }}
       >
         Revoke
       </Button>

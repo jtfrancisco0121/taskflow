@@ -238,4 +238,44 @@ describe('ServiceAccountsLink', () => {
       expect(screen.queryByRole('table', { name: 'Service accounts' })).toBeNull()
     })
   })
+  // 14yq6g334bn part 4 (slice 9c review m2): only the selected tab names a panel in aria-controls, and that panel is
+  // rendered; the unselected tab points at nothing that is missing.
+  it('tabs: every aria-controls names a rendered panel, also after switching tabs', async () => {
+    installFetch({
+      [`GET ${BASE}/:id`]: account(),
+      [`GET ${BASE}/:id/api-keys`]: [],
+      [`GET ${BASE}/:id/audit`]: { items: [] },
+      [`GET ${BASE}/:id/changes`]: { items: [] },
+    })
+    const user = userEvent.setup()
+    renderWithProviders(
+      <Routes>
+        <Route path={`${PATTERN}/:serviceAccountId`} element={<ServiceAccountDetailPage />} />
+      </Routes>,
+      { route: `${LIST}/sa1` },
+    )
+    const tablist = await screen.findByRole('tablist', { name: 'Service account' })
+    const check = () => {
+      const tabs = within(tablist).getAllByRole('tab')
+      expect(tabs.length).toBeGreaterThan(1)
+      for (const tab of tabs) {
+        const controls = tab.getAttribute('aria-controls')
+        if (tab.getAttribute('aria-selected') === 'true') {
+          expect(controls, tab.textContent ?? '').toBeTruthy()
+          const panel = document.getElementById(controls!)
+          expect(panel, controls!).not.toBeNull()
+          expect(panel).toHaveAttribute('role', 'tabpanel')
+        } else {
+          expect(controls, tab.textContent ?? '').toBeNull()
+        }
+      }
+    }
+    check()
+    const other = within(tablist)
+      .getAllByRole('tab')
+      .find((t) => t.getAttribute('aria-selected') !== 'true')!
+    await user.click(other)
+    expect(other).toHaveAttribute('aria-selected', 'true')
+    check()
+  })
 })

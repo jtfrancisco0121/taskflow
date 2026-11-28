@@ -143,4 +143,40 @@ describe('KeysTab', () => {
     await user.click(within(dialog).getByRole('button', { name: 'Revoke' }))
     expect(await screen.findByText('Revoked')).toBeVisible()
   })
+  // 14yq6g334bn part 4 (slice 9c review m3/m4): a failed revoke keeps the dialog open with the error and the key
+  // Active; closing and reopening the dialog starts clean, without the old error.
+  it('KEY-4: a failed revoke shows its error, keeps the key, and the reopened dialog has no stale error', async () => {
+    const user = userEvent.setup()
+    let fail = true
+    let revoked = false
+    const stub = installFetch({
+      [`GET ${BASE}/api-keys`]: () => json([key({ status: revoked ? 'REVOKED' : 'ACTIVE' })]),
+      [`DELETE ${BASE}/api-keys/:id`]: () => {
+        if (fail) return problem(500, 'internal.error', 'Revoke failed on the server')
+        revoked = true
+        return new Response(null, { status: 204 })
+      },
+    })
+    renderWithProviders(<KeysTab workspaceId="w1" accountId="sa1" />)
+    await user.click(await screen.findByRole('button', { name: 'Revoke key CI-1' }))
+    let dialog = screen.getByRole('dialog', { name: 'Revoke key' })
+    await user.click(within(dialog).getByRole('button', { name: 'Revoke' }))
+    expect(await within(dialog).findByText('Revoke failed on the server')).toBeVisible()
+    expect(screen.getByRole('dialog', { name: 'Revoke key' })).toBeVisible()
+    expect(screen.getByText('Active')).toBeVisible()
+    expect(stub.count('DELETE', /api-keys/)).toBe(1)
+
+    await user.click(within(dialog).getByRole('button', { name: 'Cancel' }))
+    await waitFor(() =>
+      expect(screen.queryByRole('dialog', { name: 'Revoke key' })).not.toBeInTheDocument(),
+    )
+    await user.click(screen.getByRole('button', { name: 'Revoke key CI-1' }))
+    dialog = screen.getByRole('dialog', { name: 'Revoke key' })
+    expect(within(dialog).queryByText('Revoke failed on the server')).not.toBeInTheDocument()
+
+    fail = false
+    await user.click(within(dialog).getByRole('button', { name: 'Revoke' }))
+    expect(await screen.findByText('Revoked')).toBeVisible()
+    expect(stub.count('DELETE', /api-keys/)).toBe(2)
+  })
 })
