@@ -42,16 +42,16 @@ spec: no app code, no API, no schema, no new dependency. Risk: medium.
 - `E2E_DEMO=1 bash scripts/e2e-local.sh e2e/demo-script.spec.ts`: 1 passed, exit 0. Without `E2E_DEMO`: 1 skipped, exit 0.
 - `bash scripts/e2e-local.sh e2e/theme-screens.spec.ts`: 5 passed, exit 0 (the README images come from this run).
 - `npm run lint` exit 0, `npm run typecheck` exit 0.
-- Bundle: 451.0 KiB -> 451.0 KiB JS/CSS gzip (0.0 KiB), fonts 289.0 KiB unchanged: no app code changed.
+- Bundle: 452.7 KiB -> 452.7 KiB JS/CSS gzip after merging main 006e7fd (0.0 KiB), fonts 289.0 KiB unchanged: no app code changed.
 
 ## Screenshots
 
 The README's Screenshots table is this slice's before/after: the README had no screenshots before.
-Light and Aurora, side by side: `docs/screenshots/{list,board,table,calendar,task-modal,rule-card,inbox,service-accounts}-{light,dark}.png`.
+Light and Aurora, side by side: `docs/screenshots/{list,board,table,calendar,task-modal,rule-card,inbox,sa-keys}-{light,dark}.png`.
 
 ## Open
 
 - Retiring `legacy-bridge.css` (auth/SignIn, SignUp; locations/LocationIcon, MoveDialog, WorkspaceHomePage;
   workspace/SetupPage, WorkspaceRedirect; shared/richtext) needs its own slice.
-- The inbox and agent-access shots show their empty states, because the evidence spec starts from a new account. A
+- The inbox shot shows its empty state, because the evidence spec starts from a new account. A
   screenshot pass over the seeded demo would show filled screens.

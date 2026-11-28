@@ -23,16 +23,16 @@ Light and Aurora (the dark theme), side by side. They come from the theme eviden
 (`E2E_SCREENSHOTS_DIR=docs/screenshots bash scripts/e2e-local.sh e2e/theme-screens.spec.ts`), which also checks text
 contrast on every screen. For a guided tour of the seeded demo, see the [demo script](docs/demo-script.md).
 
-| Screen       | Light                                                               | Aurora                                                              |
-| ------------ | ------------------------------------------------------------------- | ------------------------------------------------------------------- |
-| List         | ![List, Light](docs/screenshots/list-light.png)                     | ![List, Aurora](docs/screenshots/list-dark.png)                     |
-| Board        | ![Board, Light](docs/screenshots/board-light.png)                   | ![Board, Aurora](docs/screenshots/board-dark.png)                   |
-| Table        | ![Table, Light](docs/screenshots/table-light.png)                   | ![Table, Aurora](docs/screenshots/table-dark.png)                   |
-| Calendar     | ![Calendar, Light](docs/screenshots/calendar-light.png)             | ![Calendar, Aurora](docs/screenshots/calendar-dark.png)             |
-| Task detail  | ![Task detail, Light](docs/screenshots/task-modal-light.png)        | ![Task detail, Aurora](docs/screenshots/task-modal-dark.png)        |
-| Automations  | ![Automations, Light](docs/screenshots/rule-card-light.png)         | ![Automations, Aurora](docs/screenshots/rule-card-dark.png)         |
-| Inbox        | ![Inbox, Light](docs/screenshots/inbox-light.png)                   | ![Inbox, Aurora](docs/screenshots/inbox-dark.png)                   |
-| Agent access | ![Agent access, Light](docs/screenshots/service-accounts-light.png) | ![Agent access, Aurora](docs/screenshots/service-accounts-dark.png) |
+| Screen       | Light                                                        | Aurora                                                       |
+| ------------ | ------------------------------------------------------------ | ------------------------------------------------------------ |
+| List         | ![List, Light](docs/screenshots/list-light.png)              | ![List, Aurora](docs/screenshots/list-dark.png)              |
+| Board        | ![Board, Light](docs/screenshots/board-light.png)            | ![Board, Aurora](docs/screenshots/board-dark.png)            |
+| Table        | ![Table, Light](docs/screenshots/table-light.png)            | ![Table, Aurora](docs/screenshots/table-dark.png)            |
+| Calendar     | ![Calendar, Light](docs/screenshots/calendar-light.png)      | ![Calendar, Aurora](docs/screenshots/calendar-dark.png)      |
+| Task detail  | ![Task detail, Light](docs/screenshots/task-modal-light.png) | ![Task detail, Aurora](docs/screenshots/task-modal-dark.png) |
+| Automations  | ![Automations, Light](docs/screenshots/rule-card-light.png)  | ![Automations, Aurora](docs/screenshots/rule-card-dark.png)  |
+| Inbox        | ![Inbox, Light](docs/screenshots/inbox-light.png)            | ![Inbox, Aurora](docs/screenshots/inbox-dark.png)            |
+| Agent access | ![Agent access, Light](docs/screenshots/sa-keys-light.png)   | ![Agent access, Aurora](docs/screenshots/sa-keys-dark.png)   |
 
 ## Quick start
 
