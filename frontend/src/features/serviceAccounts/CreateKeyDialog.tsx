@@ -33,6 +33,9 @@ export function CreateKeyDialog({ workspaceId, accountId, onClose, onCreated }: 
   const queryClient = useQueryClient()
   const show = useToastStore((state) => state.show)
   const mounted = useRef(true)
+  // isPending renders a tick after mutateAsync starts, so a second submit in that gap (a double click, Enter twice)
+  // would send a second POST and leave a second key active and never shown (14yq6g334bn part 3).
+  const submitting = useRef(false)
   useEffect(() => {
     mounted.current = true
     return () => {
@@ -47,11 +50,17 @@ export function CreateKeyDialog({ workspaceId, accountId, onClose, onCreated }: 
 
   function submit(event: FormEvent) {
     event.preventDefault()
-    if (!name.trim() || create.isPending) return
+    if (!name.trim() || create.isPending || submitting.current) return
+    submitting.current = true
     const days = expiry === 'never' ? null : Number(expiry)
     const expiresAt =
       days === null ? undefined : new Date(Date.now() + days * 24 * 3600 * 1000).toISOString()
-    create.mutateAsync({ name: name.trim(), expiresAt }).then(
+    const pending = create.mutateAsync({ name: name.trim(), expiresAt })
+    void pending.then(
+      () => (submitting.current = false),
+      () => (submitting.current = false),
+    )
+    pending.then(
       (created) => {
         if (mounted.current) {
           onClose()

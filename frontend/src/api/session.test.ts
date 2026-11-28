@@ -1,6 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   clearSession,
+  isBooted,
+  resetSessionForTests,
+  subscribe,
+  MAX_REFRESH_RETRY_WAIT_MS,
+  REFRESH_TIMEOUT_MS,
   getAccessToken,
   getSessionUser,
   MAX_CONSECUTIVE_TRANSIENT_REFRESH_FAILURES,
@@ -162,7 +167,7 @@ describe('session', () => {
       return pending
     }
 
-    it.each([400, 403, 404, 409, 422])(
+    it.each([400, 401, 403, 404, 409, 422])(
       'a %i clears the session at once, with no retry',
       async (code) => {
         vi.useFakeTimers({ toFake: ['setTimeout'] })
@@ -199,6 +204,16 @@ describe('session', () => {
       ['a 502', () => status(502)],
       ['a 429', () => status(429)],
       ['a 408', () => status(408)],
+      // 14yq6g334bn part 3: the server answered OK, so it may have rotated the refresh cookie before the body was lost
+      // or garbled (a proxy page, a cut connection); a retry with that cookie can still succeed.
+      [
+        'a 200 whose body is not JSON',
+        () =>
+          new Response('<html>proxy</html>', {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          }),
+      ],
       [
         'a network error',
         () => {
@@ -332,6 +347,202 @@ describe('session', () => {
         't3',
       )
       expect(getAccessToken()).toBe('t3')
+    })
+  })
+
+  /**
+   * 14yq6g334bn part 3 (PR #36, #39 and PR C reviews). A refresh runs under the cross-tab Web Lock 'taskflow-refresh',
+   * so a hung one blocked every tab; sign-out and sign-in now also end any refresh already running in this tab.
+   */
+  describe('14yq6g334bn part 3: a hung or outdated refresh lets go', () => {
+    const base = 'http://localhost'
+    const settled = <T>(promise: Promise<T>) =>
+      Promise.race([
+        promise,
+        new Promise<'still waiting'>((resolve) => setTimeout(() => resolve('still waiting'), 50)),
+      ])
+
+    /** A Web Locks stand-in: one holder per name at a time, in request order; a signal aborts a wait. */
+    function installLocks({ honourSignal = true } = {}) {
+      let tail: Promise<unknown> = Promise.resolve()
+      const locks = {
+        request(name: string, a: unknown, b?: unknown) {
+          const callback = (typeof a === 'function' ? a : b) as (lock: { name: string }) => unknown
+          const signal =
+            typeof a === 'function' || !honourSignal
+              ? undefined
+              : (a as { signal?: AbortSignal }).signal
+          const before = tail
+          let release!: () => void
+          tail = before.then(() => new Promise<void>((resolve) => (release = resolve)))
+          return new Promise((resolve, reject) => {
+            let granted = false
+            signal?.addEventListener('abort', () => {
+              if (granted) return
+              reject(new DOMException('The lock request was aborted', 'AbortError'))
+            })
+            void before.then(async () => {
+              if (signal?.aborted) return release()
+              granted = true
+              try {
+                resolve(await callback({ name }))
+              } catch (error) {
+                reject(error)
+              } finally {
+                release()
+              }
+            })
+          })
+        },
+      }
+      Object.defineProperty(navigator, 'locks', { value: locks, configurable: true })
+      return locks
+    }
+
+    /** Another tab holding the refresh lock until released. */
+    function holdLockElsewhere(locks: ReturnType<typeof installLocks>) {
+      let release!: () => void
+      void locks.request(
+        'taskflow-refresh',
+        () => new Promise<void>((resolve) => (release = resolve)),
+      )
+      return () => release()
+    }
+
+    afterEach(() => {
+      vi.useRealTimers()
+      Reflect.deleteProperty(navigator, 'locks')
+    })
+
+    it('a refresh that never answers is given up after REFRESH_TIMEOUT_MS, as transient, and frees the lock', async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      installLocks()
+      setSession('old', { id: 'u1' })
+      const sent: Request[] = []
+      // It ignores the abort, like a fetch stuck below the browser: the timeout must not depend on it.
+      const hung = vi.fn((request: Request) => {
+        sent.push(request)
+        return new Promise<Response>(() => {})
+      })
+
+      const pending = refreshSession({ fetch: hung, baseUrl: base })
+      await vi.advanceTimersByTimeAsync(REFRESH_TIMEOUT_MS - 1)
+      expect(hung).toHaveBeenCalledTimes(1)
+      expect(sent[0].signal.aborted).toBe(false)
+      await vi.advanceTimersByTimeAsync(2 * REFRESH_TIMEOUT_MS + MAX_REFRESH_RETRY_WAIT_MS)
+
+      expect(await pending).toBeNull()
+      expect(hung).toHaveBeenCalledTimes(2) // the one retry, then kept as a transient failure
+      expect(sent.every((request) => request.signal.aborted)).toBe(true) // a real fetch is cancelled
+      expect(getAccessToken()).toBe('old')
+      const next = refreshSession({ fetch: async () => authResponse('t2'), baseUrl: base })
+      await vi.advanceTimersByTimeAsync(0)
+      expect(await next).toBe('t2') // the cross-tab lock was released
+    })
+
+    it('a refresh that answers in time is not cut off', async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      const slow = vi.fn(async () => {
+        await new Promise((resolve) => setTimeout(resolve, REFRESH_TIMEOUT_MS - 10))
+        return authResponse('t2')
+      })
+
+      const pending = refreshSession({ fetch: slow, baseUrl: base })
+      await vi.advanceTimersByTimeAsync(REFRESH_TIMEOUT_MS + 100)
+
+      expect(await pending).toBe('t2')
+      expect(slow).toHaveBeenCalledTimes(1)
+    })
+
+    it('signing out while another tab holds the lock: the waiting refresh sends nothing, even after the lock frees', async () => {
+      // A lock wait that cannot be called off, so this checks the epoch alone: it is taken before the wait.
+      const locks = installLocks({ honourSignal: false })
+      setSession('old', { id: 'u1' })
+      const release = holdLockElsewhere(locks)
+      const fetchStub = vi.fn(async () => authResponse('t2'))
+
+      const pending = refreshSession({ fetch: fetchStub, baseUrl: base })
+      await Promise.resolve()
+      clearSession() // useSignOut
+      release()
+
+      expect(await pending).toBeNull()
+      expect(fetchStub).not.toHaveBeenCalled()
+      expect(getAccessToken()).toBeNull()
+      expect(getSessionUser()).toBeNull()
+    })
+
+    it("signing out ends the wait for another tab's lock at once", async () => {
+      const locks = installLocks()
+      setSession('old', { id: 'u1' })
+      const release = holdLockElsewhere(locks)
+      const fetchStub = vi.fn(async () => authResponse('t2'))
+
+      const pending = refreshSession({ fetch: fetchStub, baseUrl: base })
+      await Promise.resolve()
+      clearSession()
+
+      expect(await settled(pending)).toBeNull() // the other tab still holds the lock
+      release()
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      expect(fetchStub).not.toHaveBeenCalled()
+    })
+
+    it('after sign-out, refreshSession() starts a new refresh instead of answering with the old one', async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      setSession('old', { id: 'u1' })
+      let answer!: (response: Response) => void
+      const fetchStub = vi
+        .fn<(request: Request) => Promise<Response>>()
+        .mockResolvedValueOnce(new Response('{}', { status: 503, headers: { 'Retry-After': '5' } }))
+        .mockImplementationOnce(() => new Promise<Response>((resolve) => (answer = resolve)))
+
+      const old = refreshSession({ fetch: fetchStub, baseUrl: base })
+      await vi.advanceTimersByTimeAsync(10) // the old one now waits 5 s to retry
+      clearSession()
+      const fresh = refreshSession({ fetch: fetchStub, baseUrl: base })
+
+      expect(fresh).not.toBe(old)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(await old).toBeNull() // it settles without waiting out its 5 s
+      expect(refreshSession({ fetch: fetchStub, baseUrl: base })).toBe(fresh) // the old one's end did not drop it
+      answer(authResponse('t3'))
+      expect(await fresh).toBe('t3')
+      expect(fetchStub).toHaveBeenCalledTimes(2) // the old one never retried
+      expect(getAccessToken()).toBe('t3')
+    })
+
+    it('a refresh called off by sign-out leaves later state alone when it settles, and sign-out itself boots', async () => {
+      const listener = vi.fn()
+      const unsubscribe = subscribe(listener)
+      const old = refreshSession({ fetch: () => new Promise<Response>(() => {}), baseUrl: base })
+      clearSession()
+      expect(isBooted()).toBe(true) // signed out: the app knows where it stands
+      resetSessionForTests() // a fresh page (the test setup does this between tests)
+      listener.mockClear()
+
+      expect(await old).toBeNull()
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      expect(isBooted()).toBe(false)
+      expect(listener).not.toHaveBeenCalled()
+      unsubscribe()
+    })
+
+    it.each([
+      ['refused', () => new Response('{}', { status: 401 })],
+      ['answered with another token', () => authResponse('stale')],
+    ])('a refresh %s after a sign-in leaves the new session alone', async (_name, late) => {
+      let answer!: (response: Response) => void
+      const fetchStub = vi.fn(() => new Promise<Response>((resolve) => (answer = resolve)))
+
+      const pending = refreshSession({ fetch: fetchStub, baseUrl: base }) // the boot refresh, no cookie yet
+      await vi.waitFor(() => expect(fetchStub).toHaveBeenCalledTimes(1))
+      setSession('signed-in', { id: 'u2' }) // SignInPage
+      answer(late())
+
+      expect(await pending).toBeNull()
+      expect(getAccessToken()).toBe('signed-in')
+      expect(getSessionUser()).toEqual({ id: 'u2' })
     })
   })
 

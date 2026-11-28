@@ -1,6 +1,12 @@
 // @vitest-environment node
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { onceMoreIfBusy, sleep } from './retryAfter'
+import {
+  DEFAULT_RETRY_WAIT_MS,
+  MAX_RETRY_WAIT_MS,
+  onceMoreIfBusy,
+  retryWaitMs,
+  sleep,
+} from './retryAfter'
 
 const busy = () => ({
   response: new Response(null, { status: 503, headers: { 'Retry-After': '1' } }),
@@ -57,5 +63,36 @@ describe('onceMoreIfBusy and sleep take an AbortSignal (14yq6g334bn)', () => {
     expect((await result).response.status).toBe(503)
     await vi.advanceTimersByTimeAsync(2_000)
     expect(send).toHaveBeenCalledTimes(1)
+  })
+})
+
+// 14yq6g334bn part 3 (PR #36 review): only whole or decimal seconds are read; anything else waits the default.
+describe('retryWaitMs', () => {
+  const answer = (retryAfter?: string) =>
+    new Response(null, {
+      status: 503,
+      headers: retryAfter === undefined ? {} : { 'Retry-After': retryAfter },
+    })
+
+  it.each([
+    ['missing', undefined],
+    ['empty', ''],
+    ['unreadable', 'soon'],
+    ['negative', '-3'],
+    ['an HTTP-date', 'Wed, 21 Oct 2026 07:28:00 GMT'],
+    ['not a number', 'NaN'],
+    ['infinite', 'Infinity'],
+  ])('a Retry-After that is %s waits the default', (_name, header) => {
+    expect(retryWaitMs(answer(header))).toBe(DEFAULT_RETRY_WAIT_MS)
+  })
+
+  it.each([
+    ['0', 0],
+    ['2', 2_000],
+    ['1.5', 1_500],
+    [' 3 ', 3_000],
+    ['3600', MAX_RETRY_WAIT_MS],
+  ])('a Retry-After of %s seconds waits %i ms, capped', (header, ms) => {
+    expect(retryWaitMs(answer(header))).toBe(ms)
   })
 })

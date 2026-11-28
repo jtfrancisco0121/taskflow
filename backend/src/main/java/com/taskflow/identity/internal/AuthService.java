@@ -319,9 +319,13 @@ class AuthService {
         pendingFailure = pendingContention;
       }
       if (pendingFailure == null) {
+        // Our own row stands, or (contention on both) the family was confirmed to end without it.
         log.warn(
-            "Sign-out could not revoke family {} now ({}); its pending revocation ends it on the"
-                + " next refresh",
+            pendingContention == null
+                ? "Sign-out could not revoke family {} now ({}); its pending revocation ends it on"
+                    + " the next refresh"
+                : "Sign-out could not revoke family {} now ({}); it ends without this request:"
+                    + " another transaction holds its pending row, or it has no live token",
             family,
             describe(e));
         log.debug("Sign-out locked revoke failure", e);
@@ -374,6 +378,11 @@ class AuthService {
     return e.getClass().getSimpleName();
   }
 
+  /**
+   * Not {@link LockContention#busy()} on purpose: sign-out has already cleared the refresh cookie,
+   * so a retry cannot help and the answer carries no Retry-After (AuthServiceSignOutTest asserts
+   * it).
+   */
   private static TaskflowException signOutIncomplete() {
     return new TaskflowException(
         HttpStatus.SERVICE_UNAVAILABLE,
@@ -439,9 +448,12 @@ class AuthService {
   /** Transaction-scoped advisory lock per family, keyed like AutomationAuthorsImpl's lock. */
   private void lockFamily(UUID familyId) {
     jdbc.query(
-        "SELECT pg_advisory_xact_lock(hashtextextended(?, 0))",
-        rs -> {},
-        "refresh_family:" + familyId);
+        "SELECT pg_advisory_xact_lock(hashtextextended(?, 0))", rs -> {}, familyLockKey(familyId));
+  }
+
+  /** The family lock's key; tests that hold the lock take it from here, so the two cannot drift. */
+  static String familyLockKey(UUID familyId) {
+    return "refresh_family:" + familyId;
   }
 
   private record UserRow(UserInfo info, String hash) {}

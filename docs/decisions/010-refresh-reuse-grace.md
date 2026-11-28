@@ -115,6 +115,11 @@ Okta's refresh-token rotation grace period and Auth0's reuse interval follow the
   (revoked, or expired and never rotated) is refused before the lock, and the wait for the lock is bounded
   (see Hardening).
 - A grace replay should be logged (family id, no token), so a pattern of replays is visible.
+- The grace covers only a retry that comes soon. If A's rotation commits, B's response is lost, and A comes back
+  after the grace window (the tab slept, or the browser kept retrying later), that is reuse: the family is revoked
+  and the user signs in again. The server cannot tell it from a thief's late replay; this is option (b) as decided,
+  written down here (14yq6g334bn part 3). The web client keeps its own retry inside the window: each refresh request is given up after
+  `REFRESH_TIMEOUT_MS` (10 s), and the one retry follows within 5 s (`frontend/src/api/session.ts`).
 
 ## Accepted risks
 
