@@ -8,16 +8,22 @@
 # artifacts/e2e-failures/<run>/ (scripts/e2e-failures.mjs --self-test checks the parser).
 # Extra arguments go to Playwright, for example: bash scripts/e2e-local.sh e2e/fields-manager.spec.ts
 # E2E_API_URL=http://localhost:8081 runs this checkout's backend on that port (the Vite proxy follows it).
-# Every run first checks its own guards (owner check, failed-attempts reporter); --self-test runs only those.
+# The backend it starts uses a RabbitMQ vhost of its own, made for the run and deleted on exit, so a second local
+# backend on another database cannot take this run's automation and notification events (scripts/e2e-local-vhost.sh).
+# Every run first checks its own guards (owner check, vhost helper, failed-attempts reporter); --self-test runs only those.
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 api="${E2E_API_URL:-http://localhost:8080}"
 backend_pid=""
+vhost=""
 
 # shellcheck source=scripts/e2e-local-owner.sh
 source "$root/scripts/e2e-local-owner.sh"
 owner_self_test
+# shellcheck source=scripts/e2e-local-vhost.sh
+source "$root/scripts/e2e-local-vhost.sh"
+vhost_self_test
 node "$root/scripts/e2e-failed-attempts-reporter.mjs" --self-test
 [ "${1:-}" = "--self-test" ] && exit 0
 api_port="$(api_port_of "$api")" || exit 1
@@ -35,6 +41,10 @@ cleanup() {
     kill -- "-$backend_pid" 2>/dev/null || kill "$backend_pid" 2>/dev/null || true
     wait "$backend_pid" 2>/dev/null || true
     echo "e2e-local: stopped the backend it started"
+  fi
+  if [ -n "$vhost" ]; then
+    vhost_delete "$vhost" && echo "e2e-local: deleted the run's RabbitMQ vhost $vhost" ||
+      echo "e2e-local: could not delete the RabbitMQ vhost $vhost (the next run sweeps it)" >&2
   fi
 }
 trap cleanup EXIT
@@ -63,6 +73,16 @@ export POSTGRES_PORT="${POSTGRES_PORT:-5432}" REDIS_PORT="${REDIS_PORT:-6379}"
 if [ -n "$reuse_backend" ]; then
   echo "e2e-local: reusing this checkout's dev backend already answering on $api"
 else
+  # The run's own vhost (E2E_RABBITMQ_VHOST names a ready one instead); vhosts of runs that died are swept first.
+  if [ -n "${E2E_RABBITMQ_VHOST:-}" ]; then
+    run_vhost="$E2E_RABBITMQ_VHOST"
+  else
+    vhost_sweep_stale
+    run_vhost="$(vhost_name)"
+    vhost_create "$run_vhost" "${TASKFLOW_RABBITMQ_USER:-taskflow}" || { echo "e2e-local: could not create the RabbitMQ vhost $run_vhost" >&2; exit 1; }
+    vhost="$run_vhost"
+    echo "e2e-local: the backend uses its own RabbitMQ vhost $vhost"
+  fi
   mkdir -p "$root/backend/target"
   cd "$root/backend"
   # set -m gives the background job its own process group so cleanup can stop the forked JVM too.
@@ -70,6 +90,7 @@ else
   TASKFLOW_DB_URL="${TASKFLOW_DB_URL:-jdbc:postgresql://localhost:$POSTGRES_PORT/taskflow}" \
     TASKFLOW_REDIS_PORT="${TASKFLOW_REDIS_PORT:-$REDIS_PORT}" \
     TASKFLOW_PORT="$api_port" \
+    SPRING_RABBITMQ_VIRTUAL_HOST="$run_vhost" \
     SPRING_PROFILES_ACTIVE=dev nohup ./mvnw -B spring-boot:run > target/e2e-backend.log 2>&1 &
   backend_pid=$!
   set +m
