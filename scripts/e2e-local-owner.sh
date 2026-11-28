@@ -66,10 +66,45 @@ effective_profiles() {
   for source in '--spring\.profiles\.active=' '-Dspring\.profiles\.active=' 'SPRING_PROFILES_ACTIVE='; do
     value="$(grep -E "^${source}" <<<"$1" | tail -n 1 | sed -E "s/^${source}//")" || true
     if [ -n "$value" ]; then
+      # "dev, prod": Spring trims each name. ps on macOS splits the environment at spaces, so a value cut there ends
+      # in a comma: an empty name means the value was not read whole, and nothing counts (fail closed).
+      value="${value//[[:space:]]/}"
+      [[ ",$value," == *,,* ]] && return 0
       echo "$value"
       return 0
     fi
   done
+}
+
+# Why the active profiles cannot be read from the command line and environment alone ($1 as owner_env prints it,
+# $2 the process's working directory, $3 the checkout root); prints the reason and succeeds when in doubt. Spring adds
+# profiles through spring.profiles.include and profile groups, set on the command line, in the environment, in an
+# application.properties/yml in the working directory or its config/, or in the checkout's own resources.
+profile_doubt() {
+  local env="$1" cwd="$2" root="$3" file
+  if grep -qiE '^(--|-D)spring\.profiles\.(include|group\.)|^SPRING_PROFILES_(INCLUDE|GROUP_)' <<<"$env"; then
+    echo "it adds profiles (spring.profiles.include or a profile group) on its command line or environment"
+    return 0
+  fi
+  for file in "$cwd"/application*.properties "$cwd"/application*.yml "$cwd"/application*.yaml \
+    "$cwd"/config/application*.properties "$cwd"/config/application*.yml "$cwd"/config/application*.yaml; do
+    [ -f "$file" ] || continue
+    if grep -qE 'spring\.profiles|^[[:space:]]*profiles:' "$file"; then
+      echo "$file sets profiles"
+      return 0
+    fi
+  done
+  for file in "$root"/backend/src/main/resources/application*.properties \
+    "$root"/backend/src/main/resources/application*.yml "$root"/backend/src/main/resources/application*.yaml; do
+    [ -f "$file" ] || continue
+    # .properties keys, or a YAML include:/group: just under a profiles: key (management's include: is not one).
+    if grep -qE 'spring\.profiles\.(include|group)' "$file" ||
+      grep -A3 -E '^[[:space:]]*profiles:' "$file" | grep -qE '^[[:space:]]*(include|group):'; then
+      echo "$file adds profiles (include or group)"
+      return 0
+    fi
+  done
+  return 1
 }
 
 # owner_check <port> <checkout root> <backend|vite> [expected proxy target, vite only]
@@ -97,13 +132,21 @@ owner_check() {
   # A checkout nested inside this one (a worktree in a subfolder) shares the path prefix but is other code.
   local top
   top="$(git -C "$cwd" rev-parse --show-toplevel 2>/dev/null)" || top=""
-  if [ -n "$top" ] && [ "$(cd "$top" && pwd -P)" != "$root" ]; then
+  # Only a repo whose top lies inside this checkout is another checkout; an enclosing repo above a plain copy is not.
+  local top_real=""
+  [ -n "$top" ] && top_real="$(cd "$top" && pwd -P)"
+  if [ -n "$top_real" ] && [ "$top_real" != "$root" ] && [[ "$top_real/" == "$root"/* ]]; then
     echo "PID $pid on :$port runs from $cwd, in the checkout $top, not this one ($root)"
     return 1
   fi
   env="$(owner_env "$pid")"
   if [ "$kind" = backend ]; then
     local profiles
+    local extra
+    if extra="$(profile_doubt "$env" "$cwd" "$root")"; then
+      echo "PID $pid on :$port is this checkout's backend but $extra, so its profiles cannot be told: not reused"
+      return 1
+    fi
     profiles="$(effective_profiles "$env")"
     if [[ ",$profiles," != *,dev,* || ",$profiles," == *,prod,* ]]; then
       echo "PID $pid on :$port is this checkout's backend but its active profiles (${profiles:-none}) are not dev without prod"
@@ -233,6 +276,39 @@ owner_self_test() {
   root="$fake_root"
   expect 1 "a checkout nested under this one" "$nested/backend" backend "" SPRING_PROFILES_ACTIVE=dev
   expect 0 "a plain subfolder of this checkout" "$fake_root/backend" backend "" SPRING_PROFILES_ACTIVE=dev
+  # A plain copy (no .git of its own) inside another repo is still this checkout: the enclosing repo's top is above
+  # it, not nested in it (14yq6g334bn part 4).
+  local outer copy
+  outer="$(cd "$(mktemp -d)" && pwd -P)"
+  copy="$outer/vendor/taskflow"
+  mkdir -p "$copy/backend"
+  git -C "$outer" init -q
+  root="$copy"
+  expect 0 "a plain copy inside another repo" "$copy/backend" backend "" SPRING_PROFILES_ACTIVE=dev
+  # Profiles Spring would add that the old parser missed (14yq6g334bn part 4): fail closed on each.
+  expect 1 "dev and prod with a space" "$copy/backend" backend "" "SPRING_PROFILES_ACTIVE=dev, prod"
+  expect 1 "prod added by SPRING_PROFILES_INCLUDE" "$copy/backend" backend "" SPRING_PROFILES_ACTIVE=dev \
+    SPRING_PROFILES_INCLUDE=prod
+  FAKE_ARGS=--spring.profiles.include=prod expect 1 "prod added by --spring.profiles.include" "$copy/backend" \
+    backend "" SPRING_PROFILES_ACTIVE=dev
+  FAKE_ARGS=--spring.profiles.group.dev=prod expect 1 "a profile group on the command line" "$copy/backend" \
+    backend "" SPRING_PROFILES_ACTIVE=dev
+  expect 1 "a profile group in the environment" "$copy/backend" backend "" SPRING_PROFILES_ACTIVE=dev \
+    SPRING_PROFILES_GROUP_DEV=prod
+  printf 'spring.profiles.include=prod\n' >"$copy/backend/application.properties"
+  expect 1 "profiles set in an application.properties in its working directory" "$copy/backend" backend "" \
+    SPRING_PROFILES_ACTIVE=dev
+  rm "$copy/backend/application.properties"
+  mkdir -p "$copy/backend/config"
+  printf 'spring:\n  profiles:\n    group:\n      dev: prod\n' >"$copy/backend/config/application.yml"
+  expect 1 "profiles set in config/application.yml in its working directory" "$copy/backend" backend "" \
+    SPRING_PROFILES_ACTIVE=dev
+  rm -rf "$copy/backend/config"
+  mkdir -p "$copy/backend/src/main/resources"
+  printf 'spring.profiles.group.dev=prod\n' >"$copy/backend/src/main/resources/application.properties"
+  expect 1 "a profile group in the checkout's own application.properties" "$copy/backend" backend "" \
+    SPRING_PROFILES_ACTIVE=dev
+  rm -rf "$outer"
   root="$real_root"
   rm -rf "$fake_root"
   # E2E_API_URL must name its port: the script starts the backend on it.
