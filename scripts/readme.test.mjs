@@ -88,3 +88,16 @@ test("the demo script walks the keyboard path and an agent creating a task", () 
 test("the section reader finds nothing for a missing section (the checks above cannot pass on an empty README part)", () => {
   assert.equal(section("No such section"), "");
 });
+
+test("review r1: the demo password is marked demo-only and local-only wherever it is shown", () => {
+  for (const file of ["README.md", "docs/demo-script.md"]) {
+    const text = readFileSync(path.join(root, file), "utf8");
+    const at = text.indexOf("demo-password-2026");
+    assert.ok(at >= 0, `${file} shows the demo password`);
+    assert.match(
+      text.slice(at, at + 300),
+      /demo data only.*local/is,
+      `${file}: demo-only, local-only note`,
+    );
+  }
+});

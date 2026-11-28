@@ -47,11 +47,10 @@ spec: no app code, no API, no schema, no new dependency. Risk: medium.
 ## Screenshots
 
 The README's Screenshots table is this slice's before/after: the README had no screenshots before.
-Light and Aurora, side by side: `docs/screenshots/{list,board,table,calendar,task-modal,rule-card,inbox,sa-keys}-{light,dark}.png`.
+Light and Aurora, side by side: `docs/screenshots/{list,board,table,calendar,task-modal,rule-card,inbox-demo,sa-keys}-{light,dark}.png`.
 
 ## Open
 
 - Retiring `legacy-bridge.css` (auth/SignIn, SignUp; locations/LocationIcon, MoveDialog, WorkspaceHomePage;
   workspace/SetupPage, WorkspaceRedirect; shared/richtext) needs its own slice.
-- The inbox shot shows its empty state, because the evidence spec starts from a new account. A
-  screenshot pass over the seeded demo would show filled screens.
+- Review r1 (SHIP, 4 minors) fixes: the demo password is marked demo-only and local-only (README, demo script; `readme.test.mjs`). The Inbox shots come from the seeded demo (`inbox-demo-*.png`, written by `demo-script.spec.ts`). A re-seed adds the owner to an older "Done to QA" rule (`ownerNotifiedActions`, `demo.test.mjs`; live: 1 updated, then 0). The E2E_DEMO opt-in is unchanged.

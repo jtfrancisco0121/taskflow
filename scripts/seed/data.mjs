@@ -166,3 +166,21 @@ export const AUTOMATION_RUNS = { list: 'Backlog', indexes: [0, 1, 2] }
 
 /** The demo service account on the Agent access screen (no key: a key is shown once, so the demo creates it live). */
 export const SERVICE_ACCOUNT = 'Demo agent'
+
+/**
+ * A rule's actions with `ownerId` added to every SEND_NOTIFICATION that lacks it (null fields dropped, as the API
+ * returns them), or null when there is nothing to change. An older demo database gets the owner's notices on a re-run.
+ */
+export function ownerNotifiedActions(actions, ownerId) {
+  if (!ownerId) return null
+  let changed = false
+  const out = actions.map((action) => {
+    const clean = Object.fromEntries(Object.entries(action).filter(([, v]) => v !== null && v !== undefined))
+    if (clean.type === 'SEND_NOTIFICATION' && !(clean.personIds ?? []).includes(ownerId)) {
+      changed = true
+      return { ...clean, personIds: [...(clean.personIds ?? []), ownerId] }
+    }
+    return clean
+  })
+  return changed ? out : null
+}

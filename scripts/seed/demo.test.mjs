@@ -7,6 +7,7 @@ import {
   SERVICE_ACCOUNT,
   blockedIndexes,
   hasDependency,
+  ownerNotifiedActions,
   CUSTOM_FIELDS,
   LOAD_FIELD,
   STRUCTURE,
@@ -142,4 +143,18 @@ test('slice 10: the automation-run tasks are in the first Space and start unfini
 
 test('slice 10: a demo service account has a stable name', () => {
   assert.equal(SERVICE_ACCOUNT, 'Demo agent')
+})
+
+test('review r1: an existing "Done to QA" rule gets the owner added to its notification, once', () => {
+  const old = [
+    { type: 'ADD_COMMENT', text: 'Ready for QA.', personIds: null },
+    { type: 'SEND_NOTIFICATION', personIds: ['ana'], message: 'A task is ready for QA', text: null },
+  ]
+  const fixed = ownerNotifiedActions(old, 'owner')
+  assert.deepEqual(fixed, [
+    { type: 'ADD_COMMENT', text: 'Ready for QA.' },
+    { type: 'SEND_NOTIFICATION', personIds: ['ana', 'owner'], message: 'A task is ready for QA' },
+  ])
+  assert.equal(ownerNotifiedActions(fixed, 'owner'), null, 'nothing to change on a re-run')
+  assert.equal(ownerNotifiedActions(old, undefined), null)
 })

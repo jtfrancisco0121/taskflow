@@ -17,7 +17,8 @@ tasks with assignees, due dates, tags, subtasks and comments, two custom fields 
 Sprint 12 (some tasks blocked), the "Done to QA" automation with three runs, notifications in the owner's inbox, and a
 service account called "Demo agent". A separate "Load Test" Space holds the 5,000-task List.
 
-Open <http://localhost:5173> and sign in as `demo-owner@example.com` / `demo-password-2026`.
+Open <http://localhost:5173> and sign in as `demo-owner@example.com` / `demo-password-2026` (demo data only, for a
+local stack: never use it on a shared or public deployment).
 
 ## 1. The shell and the List (45 s)
 

@@ -21,7 +21,7 @@ search, create, update and delete tasks.
 
 Light and Aurora (the dark theme), side by side. They come from the theme evidence run
 (`E2E_SCREENSHOTS_DIR=docs/screenshots bash scripts/e2e-local.sh e2e/theme-screens.spec.ts`), which also checks text
-contrast on every screen. For a guided tour of the seeded demo, see the [demo script](docs/demo-script.md).
+contrast on every screen. The Inbox row is taken from the seeded demo by `e2e/demo-script.spec.ts`. For a guided tour of the seeded demo, see the [demo script](docs/demo-script.md).
 
 | Screen       | Light                                                        | Aurora                                                       |
 | ------------ | ------------------------------------------------------------ | ------------------------------------------------------------ |
@@ -31,7 +31,7 @@ contrast on every screen. For a guided tour of the seeded demo, see the [demo sc
 | Calendar     | ![Calendar, Light](docs/screenshots/calendar-light.png)      | ![Calendar, Aurora](docs/screenshots/calendar-dark.png)      |
 | Task detail  | ![Task detail, Light](docs/screenshots/task-modal-light.png) | ![Task detail, Aurora](docs/screenshots/task-modal-dark.png) |
 | Automations  | ![Automations, Light](docs/screenshots/rule-card-light.png)  | ![Automations, Aurora](docs/screenshots/rule-card-dark.png)  |
-| Inbox        | ![Inbox, Light](docs/screenshots/inbox-light.png)            | ![Inbox, Aurora](docs/screenshots/inbox-dark.png)            |
+| Inbox        | ![Inbox, Light](docs/screenshots/inbox-demo-light.png)       | ![Inbox, Aurora](docs/screenshots/inbox-demo-dark.png)       |
 | Agent access | ![Agent access, Light](docs/screenshots/sa-keys-light.png)   | ![Agent access, Aurora](docs/screenshots/sa-keys-dark.png)   |
 
 ## Quick start
@@ -55,7 +55,8 @@ node scripts/seed/demo.mjs
 ```
 
 Open <http://localhost:5173>. Sign up and create a Workspace, a Space and a List, or sign in to the seeded demo with
-`demo-owner@example.com` / `demo-password-2026`. To start over, run
+`demo-owner@example.com` / `demo-password-2026` (demo data only, for a local stack: never use it on a shared or
+public deployment). To start over, run
 `docker compose -f deploy/compose.yaml down -v`.
 
 | What                   | URL                                                |

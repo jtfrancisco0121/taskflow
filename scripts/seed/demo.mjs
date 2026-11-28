@@ -10,6 +10,7 @@ import {
   DEPENDENCIES,
   SERVICE_ACCOUNT,
   hasDependency,
+  ownerNotifiedActions,
   CUSTOM_FIELDS,
   LOAD_FIELD,
   MEMBERS,
@@ -41,7 +42,7 @@ const CONCURRENCY = 8
 
 const counts = {}
 const count = (kind, how) => {
-  counts[kind] ??= { created: 0, existing: 0 }
+  counts[kind] ??= { created: 0, existing: 0, updated: 0 }
   counts[kind][how]++
 }
 
@@ -227,9 +228,13 @@ async function ensureFields(owner, spaceId, defs = CUSTOM_FIELDS) {
 async function ensureAutomation(owner, spaceId, reviewerId, ownerId) {
   const name = 'Done to QA'
   const existing = (await owner.call('GET', `/api/v1/locations/${spaceId}/automations`)).rules ?? []
-  if (existing.some((r) => r.name === name && !r.inherited)) {
-    count('automation', 'existing')
-    return
+  const found = existing.find((r) => r.name === name && !r.inherited)
+  if (found) {
+    // a rule seeded before the owner was a recipient gets the owner added, so the owner's inbox fills
+    const actions = ownerNotifiedActions(found.actions ?? [], ownerId)
+    if (!actions) return count('automation', 'existing')
+    await owner.call('PATCH', `/api/v1/automations/${found.id}`, { actions }, { ifMatch: `"${found.version}"` })
+    return count('automation', 'updated')
   }
   await owner.call(
     'POST',
@@ -420,7 +425,8 @@ async function main() {
   await seedList(owner, workspaceId, bigList, BIG_LIST.list, BIG_LIST.count, memberIds, loadFields)
 
   console.log('\nCreated / already there:')
-  for (const [kind, c] of Object.entries(counts)) console.log(`  ${kind.padEnd(10)} ${c.created} / ${c.existing}`)
+  for (const [kind, c] of Object.entries(counts))
+    console.log(`  ${kind.padEnd(10)} ${c.created} / ${c.existing}${c.updated ? ` (${c.updated} updated)` : ''}`)
   console.log(`\nTotal created this run: ${Object.values(counts).reduce((n, c) => n + c.created, 0)}`)
   console.log(`\nSign in (password ${PASSWORD}) as:`)
   console.log(`  ${OWNER.email}   owner of "${WORKSPACE}"`)

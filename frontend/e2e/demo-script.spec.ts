@@ -1,4 +1,7 @@
 import { expect, test, type APIRequestContext, type Page } from '@playwright/test'
+import { expectNoContrastViolations } from './a11y'
+import { mkdir, writeFile } from 'node:fs/promises'
+import path from 'node:path'
 
 // docs/demo-script.md, checked step by step against a freshly seeded stack (node scripts/seed/demo.mjs). The seed is
 // not part of the normal e2e run, so this spec runs only with E2E_DEMO=1:
@@ -51,7 +54,7 @@ async function demo(request: APIRequestContext, token: string) {
 const rowOf = (page: Page, title: string) => page.getByRole('row').filter({ hasText: title })
 const rowEl = (page: Page, title: string) => rowOf(page, title).locator('[data-task-id]')
 
-test('the demo script works on the seeded Workspace', async ({ page, request }) => {
+test('the demo script works on the seeded Workspace', async ({ page, request }, testInfo) => {
   test.setTimeout(120_000)
   const token = await ownerToken(request)
   const ids = await demo(request, token)
@@ -144,6 +147,23 @@ test('the demo script works on the seeded Workspace', async ({ page, request }) 
   await page.goto(`/w/${ids.workspaceId}/inbox`)
   await expect(page.getByRole('heading', { name: 'Inbox' })).toBeVisible()
   await expect(page.getByText('A task is ready for QA').first()).toBeVisible()
+  // The README's Inbox row: the seeded inbox in both themes (the theme evidence spec only has an empty one).
+  for (const theme of ['light', 'dark'] as const) {
+    await page.evaluate((value) => localStorage.setItem('taskflow:theme', value), theme)
+    await page.reload()
+    await expect(page.locator('html')).toHaveAttribute('data-theme', theme)
+    await expect(page.getByText('A task is ready for QA').first()).toBeVisible()
+    // unmasked, unlike snap(): the README shows the real times (this shot is copied by hand, so no churn)
+    const body = await page.screenshot({ fullPage: true, animations: 'disabled' })
+    await testInfo.attach(`inbox-demo-${theme}`, { body, contentType: 'image/png' })
+    const dir = process.env.E2E_SCREENSHOTS_DIR
+    if (dir) {
+      await mkdir(dir, { recursive: true })
+      await writeFile(path.join(dir, `inbox-demo-${theme}.png`), body)
+    }
+    await expectNoContrastViolations(page, `inbox-demo-${theme}`)
+  }
+  await page.evaluate(() => localStorage.removeItem('taskflow:theme'))
 
   // 5. An agent creates a task live: the Demo agent's key over MCP, the open List shows it without a reload.
   await page.goto(`/w/${ids.workspaceId}/settings/service-accounts`)
