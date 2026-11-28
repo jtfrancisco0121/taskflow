@@ -14,6 +14,19 @@ import { bigJumps, copyAll, failedAttempts, nearBudget, runErrors } from './e2e-
 
 const BAD = new Set(['failed', 'timedOut', 'interrupted'])
 const KEPT = new Set(['trace', 'screenshot'])
+/** Passed durations kept per test in the baseline; the jump check compares with their median. */
+const BASELINE_RUNS = 5
+
+/** A test's baseline entry as a list of durations (an older file kept a single number). */
+const history = (value) =>
+  (Array.isArray(value) ? value : [value]).filter((ms) => Number.isFinite(ms))
+
+const median = (values) => {
+  if (values.length === 0) return undefined
+  const sorted = [...values].sort((a, b) => a - b)
+  const mid = Math.floor(sorted.length / 2)
+  return sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2
+}
 
 export default class FailedAttemptsReporter {
   constructor(options = {}) {
@@ -25,7 +38,8 @@ export default class FailedAttemptsReporter {
     /** passed tests that used more than half their time budget */
     this.slow = []
     // A 10 s -> 40 s regression under a 90 s budget never reaches half of it: each passed test is also compared with
-    // its duration in the last run (options.baselineFile, title -> ms), and a jump of 2x and 10 s or more is named.
+    // the median of its last BASELINE_RUNS passed durations (options.baselineFile, title -> [ms, ...]), and a jump of
+    // 2x and 10 s or more is named. A median, not the last run, so slow drift does not become the new normal (prl-r1).
     this.baselineFile = options.baselineFile
     this.before = {}
     this.durations = {}
@@ -61,7 +75,7 @@ export default class FailedAttemptsReporter {
       this.slow.push({ title: test.titlePath().slice(3).join(' > '), duration: result.duration, timeout: test.timeout })
     } else if (this.baselineFile && result.status === 'passed' && Number.isFinite(result.duration)) {
       const title = test.titlePath().slice(3).join(' > ')
-      const before = this.before[title]
+      const before = median(history(this.before[title]))
       if (Number.isFinite(before) && result.duration >= 2 * before && result.duration - before >= 10_000) {
         this.jumps.push({ title, duration: result.duration, before, timeout: test.timeout })
       }
@@ -101,7 +115,11 @@ export default class FailedAttemptsReporter {
   onEnd() {
     if (this.baselineFile) {
       mkdirSync(dirname(this.baselineFile), { recursive: true })
-      writeFileSync(this.baselineFile, JSON.stringify({ ...this.before, ...this.durations }))
+      const next = {}
+      for (const [title, value] of Object.entries(this.before)) next[title] = history(value)
+      for (const [title, ms] of Object.entries(this.durations))
+        next[title] = [...(next[title] ?? []), ms].slice(-BASELINE_RUNS)
+      writeFileSync(this.baselineFile, JSON.stringify(next))
     }
     if (!this.outputFile) return
     mkdirSync(dirname(this.outputFile), { recursive: true })
@@ -226,8 +244,29 @@ function selfTest() {
     check(jumps.length === 1 && jumps[0].title === 'jumped' && jumps[0].before === 10_000 && jumps[0].duration === 40_000,
       `a big jump under half the budget is listed (${JSON.stringify(jumps)})`)
     const kept = JSON.parse(readFileSync(baseline, 'utf8'))
-    check(kept.jumped === 40_000 && kept['new one'] === 30_000 && kept.untouched === 5_000,
-      `the baseline is updated and keeps tests not run (${JSON.stringify(kept)})`)
+    check(JSON.stringify(kept.jumped) === '[10000,40000]' && JSON.stringify(kept['new one']) === '[30000]' &&
+      JSON.stringify(kept.untouched) === '[5000]',
+      `the baseline adds this run to each test's history and keeps tests not run (${JSON.stringify(kept)})`)
+    // Review prl-r1: slow drift must not become the new normal. Against the median of the last runs, a test that
+    // creeps 10 -> 14 -> 18 -> 25 s is named at 25 s (each step alone is under 2x), and a jump that stays is still
+    // named on the next run, until it is most of the history.
+    const driftFile = join(dir, 'drift.json')
+    writeFileSync(driftFile, JSON.stringify({ creep: [10_000, 10_000, 10_000], stays: [10_000, 10_000, 10_000] }))
+    const runOnce = (durations) => {
+      const out = join(dir, 'drift-out.json')
+      const r = new FailedAttemptsReporter({ outputFile: out, baselineFile: driftFile })
+      r.onBegin({})
+      for (const [title, duration] of Object.entries(durations))
+        r.onTestEnd({ ...fakeTest(title, 'expected'), timeout: 90_000 }, { status: 'passed', retry: 0, duration, attachments: [] })
+      r.onEnd()
+      return bigJumps(JSON.parse(readFileSync(out, 'utf8'))).map((j) => j.title)
+    }
+    check(JSON.stringify(runOnce({ creep: 14_000, stays: 40_000 })) === '["stays"]', 'drift run 1')
+    check(JSON.stringify(runOnce({ creep: 18_000, stays: 40_000 })) === '["stays"]', 'a jump that stays is named again')
+    const third = runOnce({ creep: 25_000 })
+    check(JSON.stringify(third) === '["creep"]', `a slow creep is named against the median (${JSON.stringify(third)})`)
+    const history = JSON.parse(readFileSync(driftFile, 'utf8')).creep
+    check(Array.isArray(history) && history.length <= 5, `the history is capped (${JSON.stringify(history)})`)
     check(bigJumps({}).length === 0, 'a report without jumps lists none')
     // No baseline file yet (a first run): nothing is a jump, and the file is written.
     const fresh = join(dir, 'fresh', 'durations.json')
