@@ -212,8 +212,10 @@ describe('bridged pairs in feature code', () => {
     }
   }
 
+  // Sanity floor: proves the scanner still sees feature code. It drops as screens leave the bridge
+  // (slice 9b: 20 -> 15; slice 9c: 15 -> 10, with 12 pairs left).
   it('finds the pairs feature code uses', () => {
-    expect(found.size).toBeGreaterThan(15)
+    expect(found.size).toBeGreaterThan(10)
   })
 
   it('maps every palette class feature code uses', () => {
