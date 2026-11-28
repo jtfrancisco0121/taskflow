@@ -10,7 +10,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import { tmpdir } from 'node:os'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { copyAll, failedAttempts, nearBudget, runErrors } from './e2e-failures.mjs'
+import { bigJumps, copyAll, failedAttempts, nearBudget, runErrors } from './e2e-failures.mjs'
 
 const BAD = new Set(['failed', 'timedOut', 'interrupted'])
 const KEPT = new Set(['trace', 'screenshot'])
@@ -24,12 +24,28 @@ export default class FailedAttemptsReporter {
     this.errors = []
     /** passed tests that used more than half their time budget */
     this.slow = []
+    // A 10 s -> 40 s regression under a 90 s budget never reaches half of it: each passed test is also compared with
+    // its duration in the last run (options.baselineFile, title -> ms), and a jump of 2x and 10 s or more is named.
+    this.baselineFile = options.baselineFile
+    this.before = {}
+    this.durations = {}
+    /** passed tests under half their budget that took 2x and 10 s or more longer than in the last run */
+    this.jumps = []
   }
 
   /** A relative outputFile is relative to the config file's folder, wherever Playwright was started from. */
   onBegin(config) {
     const base = config?.configFile ? dirname(config.configFile) : config?.rootDir
     if (this.outputFile && !isAbsolute(this.outputFile) && base) this.outputFile = resolve(base, this.outputFile)
+    if (this.baselineFile && !isAbsolute(this.baselineFile) && base) this.baselineFile = resolve(base, this.baselineFile)
+    if (this.baselineFile && existsSync(this.baselineFile)) {
+      try {
+        const before = JSON.parse(readFileSync(this.baselineFile, 'utf8'))
+        if (before && typeof before === 'object' && !Array.isArray(before)) this.before = before
+      } catch {
+        // An unreadable baseline counts as none: no jumps this run, a fresh file at the end.
+      }
+    }
   }
 
   onError(error) {
@@ -43,6 +59,15 @@ export default class FailedAttemptsReporter {
   onTestEnd(test, result) {
     if (result.status === 'passed' && test.timeout > 0 && result.duration > test.timeout / 2) {
       this.slow.push({ title: test.titlePath().slice(3).join(' > '), duration: result.duration, timeout: test.timeout })
+    } else if (this.baselineFile && result.status === 'passed' && Number.isFinite(result.duration)) {
+      const title = test.titlePath().slice(3).join(' > ')
+      const before = this.before[title]
+      if (Number.isFinite(before) && result.duration >= 2 * before && result.duration - before >= 10_000) {
+        this.jumps.push({ title, duration: result.duration, before, timeout: test.timeout })
+      }
+    }
+    if (this.baselineFile && result.status === 'passed' && Number.isFinite(result.duration)) {
+      this.durations[test.titlePath().slice(3).join(' > ')] = result.duration
     }
     if (!BAD.has(result.status)) return
     const attempts = this.failed.get(test) ?? []
@@ -70,10 +95,14 @@ export default class FailedAttemptsReporter {
         tests: [{ status, results }],
       })
     }
-    return { suites: [{ title: '', specs }], errors: this.errors, slow: this.slow }
+    return { suites: [{ title: '', specs }], errors: this.errors, slow: this.slow, jumps: this.jumps }
   }
 
   onEnd() {
+    if (this.baselineFile) {
+      mkdirSync(dirname(this.baselineFile), { recursive: true })
+      writeFileSync(this.baselineFile, JSON.stringify({ ...this.before, ...this.durations }))
+    }
     if (!this.outputFile) return
     mkdirSync(dirname(this.outputFile), { recursive: true })
     writeFileSync(this.outputFile, JSON.stringify(this.report()))
@@ -177,6 +206,37 @@ function selfTest() {
       const kept = existsSync(folder) ? readFileSync(join(folder, 'trace-trace.zip'), 'utf8') : 'missing'
       check(kept === `trace of repeat ${n}`, `repeat ${n} keeps its own trace folder (got ${kept})`)
     }
+
+    // A big jump that stays under half the budget (10 s -> 40 s of 90 s) is named against the last run's durations
+    // in baselineFile; small or slight changes are not, and the baseline keeps tests this run did not run
+    // (14yq6g334bn part 4).
+    const baseline = join(dir, 'durations.json')
+    writeFileSync(baseline, JSON.stringify({ jumped: 10_000, steady: 10_000, quick: 1_000, untouched: 5_000 }))
+    const jumpOut = join(dir, 'jumps.json')
+    const jumpy = new FailedAttemptsReporter({ outputFile: jumpOut, baselineFile: baseline })
+    jumpy.onBegin({})
+    const timed = (title, duration) =>
+      jumpy.onTestEnd({ ...fakeTest(title, 'expected'), timeout: 90_000 }, { status: 'passed', retry: 0, duration, attachments: [] })
+    timed('jumped', 40_000)
+    timed('steady', 14_000)
+    timed('quick', 5_000)
+    timed('new one', 30_000)
+    jumpy.onEnd()
+    const jumps = bigJumps(JSON.parse(readFileSync(jumpOut, 'utf8')))
+    check(jumps.length === 1 && jumps[0].title === 'jumped' && jumps[0].before === 10_000 && jumps[0].duration === 40_000,
+      `a big jump under half the budget is listed (${JSON.stringify(jumps)})`)
+    const kept = JSON.parse(readFileSync(baseline, 'utf8'))
+    check(kept.jumped === 40_000 && kept['new one'] === 30_000 && kept.untouched === 5_000,
+      `the baseline is updated and keeps tests not run (${JSON.stringify(kept)})`)
+    check(bigJumps({}).length === 0, 'a report without jumps lists none')
+    // No baseline file yet (a first run): nothing is a jump, and the file is written.
+    const fresh = join(dir, 'fresh', 'durations.json')
+    const first = new FailedAttemptsReporter({ outputFile: join(dir, 'first.json'), baselineFile: fresh })
+    first.onBegin({})
+    first.onTestEnd({ ...fakeTest('jumped', 'expected'), timeout: 90_000 }, { status: 'passed', retry: 0, duration: 40_000, attachments: [] })
+    first.onEnd()
+    check(bigJumps(JSON.parse(readFileSync(join(dir, 'first.json'), 'utf8'))).length === 0 && existsSync(fresh),
+      'a first run lists no jumps and writes the baseline')
 
     const config = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '../frontend/playwright.config.ts'), 'utf8')
     check(!/\[\s*['"]json['"]/.test(config), "playwright.config.ts must not use Playwright's 'json' reporter")

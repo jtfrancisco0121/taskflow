@@ -15,7 +15,10 @@ export default defineConfig({
     ...(process.env.CI ? ([['html', { open: 'never' }]] as const) : []),
     [
       '../scripts/e2e-failed-attempts-reporter.mjs',
-      { outputFile: '../artifacts/e2e-results.json' },
+      {
+        outputFile: '../artifacts/e2e-results.json',
+        baselineFile: '../artifacts/e2e-durations.json',
+      },
     ],
   ],
   use: {
