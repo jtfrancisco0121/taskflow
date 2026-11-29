@@ -141,7 +141,10 @@ test('the demo script works on the seeded Workspace', async ({ page, request }, 
   await expect(page.getByRole('article', { name: 'Done to QA' })).toBeVisible()
   await page.getByRole('button', { name: 'History' }).click()
   const history = page.getByRole('dialog', { name: 'Run history: Done to QA' })
-  await expect(history.getByText('Succeeded')).toHaveCount(3, { timeout: 15_000 })
+  // At least the 3 seeded runs: a demo someone already clicked through has more (14yq6g334bn part 4).
+  await expect
+    .poll(() => history.getByText('Succeeded').count(), { timeout: 15_000 })
+    .toBeGreaterThanOrEqual(3)
   await page.keyboard.press('Escape')
 
   await page.goto(`/w/${ids.workspaceId}/inbox`)
@@ -179,6 +182,7 @@ test('the demo script works on the seeded Workspace', async ({ page, request }, 
   const created = await request.post(keysPath, { headers: auth, data: { name: 'demo-script e2e' } })
   expect(created.ok()).toBe(true)
   const { key, secret } = (await created.json()) as { key: { id: string }; secret: string }
+  let taskId: string | undefined
   try {
     await page.goto(`/w/${ids.workspaceId}/l/${ids.backlog}`)
     await expect(page.getByRole('heading', { name: 'Backlog', level: 1 })).toBeVisible()
@@ -199,8 +203,13 @@ test('the demo script works on the seeded Workspace', async ({ page, request }, 
       },
     })
     expect(mcp.ok()).toBe(true)
-    const body = (await mcp.json()) as { result?: { isError?: boolean } }
+    const body = (await mcp.json()) as {
+      result?: { isError?: boolean; content?: Array<{ type: string; text?: string }> }
+    }
     expect(body.result?.isError ?? false, JSON.stringify(body)).toBe(false)
+    // create_task answers with the task as JSON text: its id, to trash it at the end.
+    taskId = (JSON.parse(body.result?.content?.[0]?.text ?? '{}') as { id?: string }).id
+    expect(taskId, JSON.stringify(body)).toBeTruthy()
     // the open List gains the row live (the rows are virtualized, so the count says it, not the row itself)
     await expect(table).toHaveAttribute('aria-rowcount', String(before + 1), { timeout: 15_000 })
     await page.getByRole('button', { name: 'Command palette' }).click()
@@ -212,6 +221,17 @@ test('the demo script works on the seeded Workspace', async ({ page, request }, 
     await page.getByRole('tab', { name: 'Activity' }).click()
     await expect(page.getByText('Demo agent').first()).toBeVisible()
   } finally {
-    await request.delete(`${keysPath}/${key.id}`, { headers: auth })
+    // Leave the demo as it was: the task goes to the trash and the test key is revoked, and each result is checked
+    // (soft, so a failure above stays the reported one; 14yq6g334bn part 4).
+    if (taskId) {
+      // Trashing needs the task's current version (If-Match): read its ETag first.
+      const current = await request.get(`/api/v1/tasks/${taskId}`, { headers: auth })
+      const trashed = await request.delete(`/api/v1/tasks/${taskId}`, {
+        headers: { ...auth, 'If-Match': current.headers()['etag'] ?? '' },
+      })
+      expect.soft(trashed.ok(), `trash the demo-script task: ${trashed.status()}`).toBe(true)
+    }
+    const revoked = await request.delete(`${keysPath}/${key.id}`, { headers: auth })
+    expect.soft(revoked.ok(), `revoke the demo-script key: ${revoked.status()}`).toBe(true)
   }
 })

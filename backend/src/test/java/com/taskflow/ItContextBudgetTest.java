@@ -58,10 +58,36 @@ class ItContextBudgetTest {
 
   @Test
   void springBootTestsAreNamedItSoFailsafeRunsThem() throws Exception {
-    assertThat(misnamed(integrationTests()))
+    assertNamedIt(integrationTests());
+  }
+
+  /**
+   * Fails with the reason and the fix when a {@code @SpringBootTest} class is not named *IT
+   * (14yq6g334bn part 4: the old message only listed the classes).
+   */
+  static void assertNamedIt(Iterable<Class<?>> springBootTests) {
+    assertThat(misnamed(springBootTests))
         .as(
-            "@SpringBootTest classes not named *IT (surefire would start containers in the unit phase)")
+            "These @SpringBootTest classes are not named *IT. A Spring context starts its"
+                + " Testcontainers (Postgres, Redis, RabbitMQ): a class named *Test or *Tests runs in"
+                + " surefire's unit phase, which has no containers and must stay fast, instead of"
+                + " failsafe's integration phase. For each one, rename it to end in IT (and count its"
+                + " context against BUDGET), or drop @SpringBootTest if it is a plain unit test")
         .isEmpty();
+  }
+
+  @Test
+  void theFailureSaysWhyAndHowToFix() {
+    // 14yq6g334bn part 4: the message must explain the rejection, not only list the class.
+    org.assertj.core.api.Assertions.assertThatThrownBy(
+            () -> assertNamedIt(java.util.List.of(MisnamedContextTest.class)))
+        .isInstanceOf(AssertionError.class)
+        .hasMessageContaining("MisnamedContextTest")
+        .hasMessageContaining("surefire")
+        .hasMessageContaining("failsafe")
+        .hasMessageContaining("Testcontainers")
+        .hasMessageContaining("rename it to end in IT");
+    assertNamedIt(java.util.List.of(NamedRightIT.class));
   }
 
   @Test

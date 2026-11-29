@@ -69,6 +69,11 @@ export function nearBudget(report) {
   return Array.isArray(report.slow) ? report.slow : []
 }
 
+/** Passed tests that took much longer than in the last run, though still under half their budget (14yq6g334bn). */
+export function bigJumps(report) {
+  return Array.isArray(report.jumps) ? report.jumps : []
+}
+
 const sanitize = (title) => title.replace(/[^A-Za-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 80) || 'test'
 
 export function copyAll(attempts, outDir) {
@@ -108,6 +113,10 @@ function main(resultsPath, outDir) {
   for (const t of nearBudget(report)) {
     const s = (ms) => `${(ms / 1000).toFixed(1)} s`
     console.log(`e2e-local: near its time budget (passed, but a busier machine may time it out): ${t.title} took ${s(t.duration)} of ${s(t.timeout)}`)
+  }
+  for (const t of bigJumps(report)) {
+    const s = (ms) => `${(ms / 1000).toFixed(1)} s`
+    console.log(`e2e-local: much slower than the last run (passed, under half its budget): ${t.title} took ${s(t.duration)}, was ${s(t.before)}`)
   }
   const attempts = failedAttempts(report)
   if (attempts.length === 0) {
